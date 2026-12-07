@@ -35,7 +35,6 @@ class WikiClient:
             "prop": "text|headhtml|displaytitle",
             "useskin": "vector",
             "disableeditsection": "1",
-            "disabletoc": "1",
             "format": "json",
             "formatversion": "2",
         })
