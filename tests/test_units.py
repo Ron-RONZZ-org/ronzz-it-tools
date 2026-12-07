@@ -19,7 +19,8 @@ from wv.client import WikiClient                      # noqa: E402
 from wv.errors import PathEscape, UnknownPage, WikiUnreachable  # noqa: E402
 from wv.server import make_server                     # noqa: E402
 from wv.store import Store                            # noqa: E402
-from wv.titles import digest_of, href_title, page_title, rel_for_title  # noqa: E402
+from wv.titles import (digest_of, display_title, href_title, page_title,  # noqa: E402
+                       rel_for_title)
 from wv.viewer import Viewer                          # noqa: E402
 
 MIRROR = Path("~/shared-ronzz-nextcloud/docs/IT/ronzz-it-runbooks/wikitext").expanduser()
@@ -59,6 +60,12 @@ class TitleMappingTests(unittest.TestCase):
         self.assertEqual(href_title("/index.php?title=Main&action=edit"), "Main")
         self.assertIsNone(href_title("https://example.org/wiki/X"))
         self.assertIsNone(href_title("/static/app.js"))
+
+    def test_display_title_hides_the_sandbox_prefix(self):
+        self.assertEqual(display_title("Runbook/Nvim", "<i>Sandbox:Runbook/Nvim</i>"),
+                         "Runbook/Nvim")
+        self.assertEqual(display_title("Main", "RonzzIT:Main"), "RonzzIT:Main")
+        self.assertEqual(display_title("Main", ""), "Main")
 
     def test_digest_is_stable_and_content_addressed(self):
         self.assertEqual(digest_of(b"abc"), digest_of(b"abc"))
@@ -117,6 +124,11 @@ class LinkRewriteTests(unittest.TestCase):
         out = self.viewer.rewrite_links('<a href="/wiki/Template:Book">x</a>')
         self.assertIn('href="https://wikibase.ronzz.org/wiki/Template:Book"', out)
         self.assertIn('target="_blank"', out)
+
+    def test_unmirrored_sandbox_link_targets_the_live_title(self):
+        out = self.viewer.rewrite_links('<a href="/wiki/Sandbox:Runbook/Missing">x</a>')
+        self.assertIn('href="https://wikibase.ronzz.org/wiki/RonzzIT:Runbook/Missing"', out)
+        self.assertNotIn("Sandbox:", out)
 
     def test_external_and_asset_links_untouched(self):
         for html in ('<a href="https://example.org/x">x</a>',

@@ -12,7 +12,10 @@ import re
 import urllib.parse
 
 TITLE_PREFIXES = ("Sandbox:", "RonzzIT talk:", "RonzzIT:")
+SANDBOX_PREFIX = "Sandbox:"
 TAG_RE = re.compile(r"<[^>]+>")
+# Bump when the rendered document shape changes, so old cache entries miss.
+DIGEST_SCHEMA = b"wv2"
 
 
 def page_title(rel: str) -> str:
@@ -48,7 +51,15 @@ def href_title(href: str) -> str | None:
 
 def digest_of(data: bytes) -> str:
     """Short stable content digest, used as the cache key and reload token."""
-    return hashlib.sha256(data).hexdigest()[:16]
+    return hashlib.sha256(DIGEST_SCHEMA + data).hexdigest()[:16]
+
+
+def display_title(rel: str, displaytitle: str) -> str:
+    """Tab title: the wiki's own displaytitle, minus the Sandbox: preview prefix."""
+    text = plain_text(displaytitle)
+    if text.startswith(SANDBOX_PREFIX):
+        text = text[len(SANDBOX_PREFIX):].strip()
+    return text or rel
 
 
 def plain_text(fragment: str) -> str:

@@ -9,7 +9,8 @@ from pathlib import Path
 from .client import WikiClient
 from .errors import PathEscape, UnknownPage, WikiUnreachable, WikitextViewError
 from .store import Store
-from .titles import digest_of, href_title, page_title, plain_text, rel_for_title
+from .titles import (digest_of, display_title, href_title, page_title,
+                     rel_for_title)
 
 ANCHOR_RE = re.compile(r"<a\b[^>]*>", re.IGNORECASE)
 IMG_SRC_RE = re.compile(r'(src=")(/[^"]+")', re.IGNORECASE)
@@ -69,7 +70,7 @@ class Viewer:
         body = self.rewrite_links(parse.get("text", ""))
         styles = self._cache_stylesheets(parse.get("headhtml", ""))
         banner = self._banner_for(parse)
-        title = plain_text(parse.get("displaytitle") or rel)
+        title = display_title(rel, parse.get("displaytitle", ""))
         document = _shell(title, body, styles, banner, digest)
         self.store.put(rel, digest, document,
                        {"title": title, "revid": parse.get("revid"),
@@ -120,8 +121,11 @@ class Viewer:
             if rel is not None and rel in known:
                 href, extra = f"/{rel}.wiki", ""
             else:
+                # A real page that is not mirrored: link the live title, never
+                # the Sandbox preview title the parser generated.
+                live = f"RonzzIT:{rel}" if rel is not None else title
                 href = (f"{self.wiki_server}/wiki/"
-                        + urllib.parse.quote(title.replace(" ", "_"), safe="/:"))
+                        + urllib.parse.quote(live.replace(" ", "_"), safe="/:"))
                 extra = ' target="_blank" rel="noopener"'
             rebuilt = anchor[:match.start(1)] + href + anchor[match.end(1):]
             if extra and "target=" not in rebuilt:

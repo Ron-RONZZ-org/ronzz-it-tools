@@ -39,11 +39,14 @@ tests/test_live_smoke.py    # WIKI_LIVE=1, hits wikibase.ronzz.org
    `RonzzIT:<path>`.
 2. **No credentials.** If a future page needs a gated transclusion, fail with a
    visible banner rather than adding a bot login.
-3. **Caching is the rate-limit control.** A cached render must make zero API
+3. **Bump `DIGEST_SCHEMA` in `tools/wv/titles.py` whenever the rendered
+   output changes** (layout, link rewriting), or stale cache entries keep
+   serving the old HTML.
+4. **Caching is the rate-limit control.** A cached render must make zero API
    calls — `test_second_render_makes_no_api_calls` guards this.
-4. **Link rewriting keeps the reader inside the mirror** for known pages and
+5. **Link rewriting keeps the reader inside the mirror** for known pages and
    sends everything else to the wiki in a new tab.
-5. Every file stays under 500 lines; split by module when it grows.
+6. Every file stays under 500 lines; split by module when it grows.
 
 ### Adding a tool
 
