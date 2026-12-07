@@ -1,0 +1,3 @@
+# Local-only Git internals: the remote is the source of truth.
+# Nextcloud reads this per-directory ignore list when it visits ronzz-it-tools/.
+.git

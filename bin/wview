@@ -1,0 +1,129 @@
+#!/usr/bin/env bash
+# wview — one command to look at a local .wiki page in the browser.
+#
+#   wview                      open the index
+#   wview Runbook/Nvim         render that page and open it
+#   wview Nvim                 same, if the name is unique in the tree
+#   wview --port 9000 Main     use a different port
+#   wview --offline Main       only works when this call starts the server
+#   wview --no-open Main       print the URL instead of opening a browser
+#   wview --stop               stop the server this script started
+#
+# The server is started detached (setsid) on first use and reused afterwards.
+# Its PID lives in the cache directory; a foreign process on the port is never
+# touched.
+
+set -euo pipefail
+
+ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+TOOL="$ROOT_DIR/tools/wikitext_view.py"
+CACHE_DIR="${WIKITEXT_CACHE:-$HOME/.cache/wikitext-view}"
+PIDFILE="$CACHE_DIR/server.pid"
+LOGFILE="$CACHE_DIR/server.log"
+
+WIKITEXT_ROOT="${WIKITEXT_ROOT:-$HOME/shared-ronzz-nextcloud/docs/IT/ronzz-it-runbooks/wikitext}"
+PORT="${WIKITEXT_PORT:-8737}"
+OPEN=1
+OFFLINE=0
+STOP=0
+PAGE=""
+
+die() { printf 'wview: %s\n' "$1" >&2; exit "${2:-1}"; }
+
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --port)     PORT="${2:?--port needs a value}"; shift 2 ;;
+    --root)     WIKITEXT_ROOT="${2:?--root needs a value}"; shift 2 ;;
+    --offline)  OFFLINE=1; shift ;;
+    --no-open)  OPEN=0; shift ;;
+    --stop)     STOP=1; shift ;;
+    -h|--help)  sed -n '2,14p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'; exit 0 ;;
+    --)         shift; PAGE="${1:-}"; shift || true; break ;;
+    -*)         die "unknown option: $1" 2 ;;
+    *)          PAGE="$1"; shift ;;
+  esac
+done
+
+BASE="http://127.0.0.1:$PORT"
+
+healthy() { curl -sf --max-time 2 "$BASE/__health" >/dev/null 2>&1; }
+
+stop_server() {
+  [ -f "$PIDFILE" ] || die "no pidfile at $PIDFILE — nothing started by wview"
+  pid="$(cat "$PIDFILE")"
+  if ! kill -0 "$pid" 2>/dev/null; then
+    rm -f "$PIDFILE"
+    die "server (pid $pid) is not running; removed the stale pidfile" 4
+  fi
+  kill "$pid"
+  for _ in $(seq 1 25); do kill -0 "$pid" 2>/dev/null || { rm -f "$PIDFILE"; echo "stopped pid $pid"; exit 0; }; sleep 0.2; done
+  die "server (pid $pid) did not exit" 4
+}
+
+start_server() {
+  mkdir -p "$CACHE_DIR"
+  local args=(--port "$PORT" --root "$WIKITEXT_ROOT" --pidfile "$PIDFILE" --cache-dir "$CACHE_DIR")
+  if [ "$OFFLINE" = 1 ]; then args+=(--offline); fi
+  setsid python3 "$TOOL" "${args[@]}" >>"$LOGFILE" 2>&1 </dev/null &
+  for _ in $(seq 1 50); do
+    healthy && return 0
+    sleep 0.1
+  done
+  tail -n 5 "$LOGFILE" >&2 || true
+  die "server did not become healthy within 5 s (log: $LOGFILE)" 4
+}
+
+[ -d "$WIKITEXT_ROOT" ] || die "mirror root not found: $WIKITEXT_ROOT" 5
+
+if [ "$STOP" = 1 ]; then stop_server; fi
+
+if healthy; then
+  running="$(curl -sf --max-time 2 "$BASE/__health" \
+    | python3 -c 'import json,sys; d=json.load(sys.stdin); print(d["root"], d["cache"])')" || running=""
+  if [ -n "$running" ]; then
+    running_root="${running%% *}"
+    running_cache="${running##* }"
+    [ "$(realpath -m "$running_root")" = "$(realpath -m "$WIKITEXT_ROOT")" ] \
+      || echo "wview: note: running server serves $running_root, not $WIKITEXT_ROOT" >&2
+    [ "$(realpath -m "$running_cache")" = "$(realpath -m "$CACHE_DIR")" ] \
+      || echo "wview: note: running server caches in $running_cache (not $CACHE_DIR)" >&2
+  fi
+  if [ "$OFFLINE" = 1 ]; then
+    echo "wview: note: --offline ignored, a server is already running" >&2
+  fi
+else
+  start_server
+fi
+
+if [ -z "$PAGE" ]; then
+  URL="$BASE/"
+else
+  rel="${PAGE#./}"
+  rel="${rel%.wiki}"
+  if [ -f "$rel" ]; then
+    abs="$(cd "$(dirname "$rel")" && pwd)/$(basename "$rel")"
+    root_abs="$(cd "$WIKITEXT_ROOT" && pwd)"
+    case "$abs" in
+      "$root_abs"/*) rel="${abs#"$root_abs"/}" ;;
+      *) die "$PAGE is outside the mirror root ($WIKITEXT_ROOT)" 5 ;;
+    esac
+  elif [ ! -f "$WIKITEXT_ROOT/$rel.wiki" ]; then
+    matches="$(find "$WIKITEXT_ROOT" -name "$rel.wiki" -printf '%P\n' 2>/dev/null || true)"
+    count="$(printf '%s' "$matches" | grep -c . || true)"
+    case "$count" in
+      0) die "no page matches '$PAGE' under $WIKITEXT_ROOT" 5 ;;
+      1) rel="${matches%.wiki}" ;;
+      *) printf '%s\n' "$matches" | sed 's/\.wiki$//' | sed 's/^/  /' >&2
+         die "'$PAGE' is ambiguous — use one of the paths above" 5 ;;
+    esac
+  fi
+  [ -f "$WIKITEXT_ROOT/$rel.wiki" ] || die "resolved to a missing file: $WIKITEXT_ROOT/$rel.wiki" 5
+  URL="$BASE/${rel// /%20}.wiki"
+fi
+
+if [ "$OPEN" = 1 ]; then
+  xdg-open "$URL" >/dev/null 2>&1 &
+  echo "$URL"
+else
+  echo "$URL"
+fi
