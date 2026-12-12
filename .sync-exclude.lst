@@ -1,3 +1,5 @@
 # Local-only Git internals: the remote is the source of truth.
 # Nextcloud reads this per-directory ignore list when it visits ronzz-it-tools/.
 .git
+# Installed per environment by tools/install-mathjax.sh (~22 MB); never synced.
+tools/wv/vendor/

@@ -21,12 +21,15 @@ One tool per directory, each with its own runbook page on the internal wiki
 ```
 bin/wview
 tools/wikitext_view.py      # CLI: argument parsing and wiring only
+tools/install-mathjax.sh    # pinned MathJax 4 install → tools/wv/vendor/ (gitignored)
 tools/wv/client.py          # anonymous action=parse client
 tools/wv/store.py           # content-addressed HTML + stylesheet cache
 tools/wv/viewer.py          # title mapping, link rewriting, HTML documents
-tools/wv/server.py          # loopback HTTP routes
+tools/wv/server.py          # loopback HTTP routes (+ /__static/ MathJax)
 tools/wv/titles.py          # path <-> title helpers
 tools/wv/errors.py          # exception hierarchy
+tools/wv/static/            # committed MathJax loader/config JS
+tools/wv/vendor/mathjax/    # installed MathJax tree (gitignored; never committed)
 tests/test_units.py         # offline, runs in CI
 tests/test_live_smoke.py    # WIKI_LIVE=1, hits wikibase.ronzz.org
 ```
@@ -44,9 +47,20 @@ tests/test_live_smoke.py    # WIKI_LIVE=1, hits wikibase.ronzz.org
    serving the old HTML.
 4. **Caching is the rate-limit control.** A cached render must make zero API
    calls — `test_second_render_makes_no_api_calls` guards this.
-5. **Link rewriting keeps the reader inside the mirror** for known pages and
-   sends everything else to the wiki in a new tab.
-6. Every file stays under 500 lines; split by module when it grows.
+5. **The root is per request, not per process.** `wview` resolves a page against
+   `$PWD` (or `--root`/`$WIKITEXT_ROOT`) and puts the tree in the URL
+   (`?root=<abs>`); the single daemon therefore serves any directory, and cache
+   keys include the root (`test_same_rel_in_two_trees_does_not_collide_in_cache`).
+   Do not reintroduce a hardcoded default tree or a start-time-only root.
+6. **Link rewriting keeps the reader inside the tree** for known pages and
+   sends everything else to the wiki in a new tab. Local links carry `?root=`.
+7. **MathJax is local-only.** The page loads `/__static/mathjax-loader.js`
+   (config mirroring the instance's SimpleMathJax: `$…$`/`$$…$$`, mhchem,
+   AMS tags, NewCM font) and the pinned MathJax 4 tree under
+   `tools/wv/vendor/mathjax/`, served from `/__static/mathjax/`. Never fetch
+   MathJax from a CDN at runtime; re-install with `tools/install-mathjax.sh`.
+   `MathJaxTests` guards the loader inclusion and the static route.
+8. Every file stays under 500 lines; split by module when it grows.
 
 ### Adding a tool
 

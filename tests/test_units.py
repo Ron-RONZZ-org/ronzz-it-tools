@@ -9,6 +9,7 @@ import tempfile
 import threading
 import unittest
 import urllib.error
+import urllib.parse
 import urllib.request
 from pathlib import Path
 
@@ -72,6 +73,11 @@ class TitleMappingTests(unittest.TestCase):
         self.assertNotEqual(digest_of(b"abc"), digest_of(b"abd"))
         self.assertEqual(len(digest_of(b"abc")), 16)
 
+    def test_digest_includes_the_tree(self):
+        self.assertNotEqual(digest_of(b"abc"), digest_of(b"abc", "/one"))
+        self.assertNotEqual(digest_of(b"abc", "/one"), digest_of(b"abc", "/two"))
+        self.assertEqual(digest_of(b"abc", "/one"), digest_of(b"abc", "/one"))
+
 
 class PathSafetyTests(unittest.TestCase):
     def setUp(self):
@@ -110,15 +116,16 @@ class LinkRewriteTests(unittest.TestCase):
         (self.tmp / "root" / "Main.wiki").write_text("", encoding="utf-8")
         (self.tmp / "root" / "Runbook" / "A.wiki").write_text("", encoding="utf-8")
         self.viewer = offline_viewer(self.tmp)
+        self.root_query = urllib.parse.quote(str(self.viewer.root), safe="")
 
     def test_internal_link_goes_local(self):
         out = self.viewer.rewrite_links('<a href="/wiki/RonzzIT:Runbook/A">x</a>')
-        self.assertIn('href="/Runbook/A.wiki"', out)
+        self.assertIn(f'href="/Runbook/A.wiki?root={self.root_query}"', out)
         self.assertNotIn("target=", out)
 
     def test_sandbox_relative_link_goes_local(self):
         out = self.viewer.rewrite_links('<a href="/wiki/Sandbox:Runbook/A">x</a>')
-        self.assertIn('href="/Runbook/A.wiki"', out)
+        self.assertIn(f'href="/Runbook/A.wiki?root={self.root_query}"', out)
 
     def test_unmirrored_title_goes_to_wiki(self):
         out = self.viewer.rewrite_links('<a href="/wiki/Template:Book">x</a>')
@@ -217,7 +224,8 @@ class ServerTests(unittest.TestCase):
     def test_version(self):
         status, body = self.get("/__version?p=P")
         self.assertEqual(status, 200)
-        self.assertEqual(json.loads(body)["v"], digest_of(b"# x"))
+        self.assertEqual(json.loads(body)["v"],
+                         digest_of(b"# x", str(self.viewer.root)))
 
     def test_render_failure_is_reported_not_blank(self):
         status, body = self.get("/P.wiki")
@@ -231,6 +239,153 @@ class ServerTests(unittest.TestCase):
 
     def test_bad_stylesheet_name(self):
         status, _ = self.get("/__css/notacss.txt")
+        self.assertEqual(status, 404)
+
+
+class StubClient:
+    """In-memory parser: no network, deterministic HTML for a root test."""
+
+    def __init__(self):
+        self.calls = 0
+        self.offline = False
+
+    def parse(self, text: str, title: str) -> dict:
+        self.calls += 1
+        return {"text": f"<p>{text}</p>", "headhtml": "",
+                "displaytitle": title, "revid": 1}
+
+    def get_bytes(self, url: str) -> bytes:
+        return b""
+
+
+class RootSelectionTests(unittest.TestCase):
+    """One server must render a file from whichever tree the request names."""
+
+    def setUp(self):
+        self.tmp = Path(tempfile.mkdtemp())
+        self.a = self.tmp / "a"
+        self.b = self.tmp / "b"
+        for root, text in ((self.a, "from a"), (self.b, "from b")):
+            root.mkdir()
+            (root / "Same.wiki").write_text(text, encoding="utf-8")
+            (root / "Peer.wiki").write_text("peer", encoding="utf-8")
+        self.viewer = Viewer(self.a, StubClient(),
+                             Store(self.tmp / "cache"), "https://wikibase.ronzz.org")
+        self.server = make_server(self.viewer, 0)
+        self.port = self.server.server_address[1]
+        self.thread = threading.Thread(target=self.server.serve_forever, daemon=True)
+        self.thread.start()
+
+    def tearDown(self):
+        self.server.shutdown()
+        self.server.server_close()
+
+    def get(self, path: str) -> tuple[int, bytes]:
+        try:
+            with urllib.request.urlopen(
+                    f"http://127.0.0.1:{self.port}{path}", timeout=5) as response:
+                return response.status, response.read()
+        except urllib.error.HTTPError as error:
+            return error.code, error.read()
+
+    def test_render_uses_the_requested_tree(self):
+        a_query = urllib.parse.quote(str(self.a), safe="")
+        b_query = urllib.parse.quote(str(self.b), safe="")
+        _, body_a = self.get(f"/Same.wiki?root={a_query}")
+        _, body_b = self.get(f"/Same.wiki?root={b_query}")
+        self.assertIn(b"from a", body_a)
+        self.assertIn(b"from b", body_b)
+        self.assertNotEqual(body_a, body_b)
+
+    def test_same_rel_in_two_trees_does_not_collide_in_cache(self):
+        self.viewer.render("Same")
+        self.viewer.render("Same", self.b)
+        self.assertEqual(len(self.viewer.store.index), 2)
+
+    def test_relative_root_is_rejected(self):
+        status, _ = self.get("/Same.wiki?root=relative/dir")
+        self.assertEqual(status, 404)
+
+    def test_unknown_root_is_rejected(self):
+        status, _ = self.get("/Same.wiki?root=/nonexistent/wview")
+        self.assertEqual(status, 404)
+
+    def test_index_lists_the_requested_tree(self):
+        b_query = urllib.parse.quote(str(self.b), safe="")
+        status, body = self.get(f"/?root={b_query}")
+        self.assertEqual(status, 200)
+        self.assertIn(f"root={b_query}".encode(), body)
+
+
+class MathJaxTests(unittest.TestCase):
+    """The shell must load the vendored MathJax, and the server must serve it."""
+
+    def setUp(self):
+        self.tmp = Path(tempfile.mkdtemp())
+        (self.tmp / "root").mkdir()
+        (self.tmp / "root" / "P.wiki").write_text("$x^2$", encoding="utf-8")
+        self.mathjax = self.tmp / "mathjax"
+        (self.mathjax / "fonts").mkdir(parents=True)
+        (self.mathjax / "tex-chtml.js").write_text("/* mjx */", encoding="utf-8")
+        (self.mathjax / "fonts" / "x.woff2").write_bytes(b"font")
+        self.viewer = Viewer(self.tmp / "root", StubClient(),
+                             Store(self.tmp / "cache"),
+                             "https://wikibase.ronzz.org",
+                             mathjax_dir=self.mathjax)
+        self.server = make_server(self.viewer, 0)
+        self.port = self.server.server_address[1]
+        self.thread = threading.Thread(target=self.server.serve_forever, daemon=True)
+        self.thread.start()
+
+    def tearDown(self):
+        self.server.shutdown()
+        self.server.server_close()
+
+    def get(self, path: str) -> tuple[int, bytes, str]:
+        try:
+            with urllib.request.urlopen(
+                    f"http://127.0.0.1:{self.port}{path}", timeout=5) as response:
+                return (response.status, response.read(),
+                        response.headers.get("Content-Type", ""))
+        except urllib.error.HTTPError as error:
+            return error.code, error.read(), error.headers.get("Content-Type", "")
+
+    def test_shell_loads_the_mathjax_loader(self):
+        html = self.viewer.render("P")["html"]
+        self.assertIn('<script src="/__static/mathjax-loader.js"></script>', html)
+
+    def test_shell_omits_the_loader_without_mathjax(self):
+        viewer = Viewer(self.tmp / "root", StubClient(),
+                        Store(self.tmp / "cache2"),
+                        "https://wikibase.ronzz.org")
+        self.assertNotIn("/__static/mathjax-loader.js", viewer.render("P")["html"])
+
+    def test_loader_is_served(self):
+        status, body, content_type = self.get("/__static/mathjax-loader.js")
+        self.assertEqual(status, 200)
+        self.assertIn("javascript", content_type)
+        self.assertIn(b"/__static/mathjax/tex-chtml.js", body)
+        self.assertIn(b"['$', '$']", body)
+        self.assertIn(b"['$$', '$$']", body)
+
+    def test_mathjax_asset_is_served(self):
+        status, body, content_type = self.get("/__static/mathjax/tex-chtml.js")
+        self.assertEqual(status, 200)
+        self.assertEqual(body, b"/* mjx */")
+        self.assertIn("javascript", content_type)
+
+    def test_font_is_served_with_its_type(self):
+        status, body, content_type = self.get("/__static/mathjax/fonts/x.woff2")
+        self.assertEqual(status, 200)
+        self.assertEqual(body, b"font")
+        self.assertEqual(content_type, "font/woff2")
+
+    def test_static_traversal_is_rejected(self):
+        status, _, _ = self.get("/__static/mathjax/%2e%2e/secret")
+        self.assertEqual(status, 404)
+
+    def test_missing_asset(self):
+        status, _, _ = self.get("/__static/mathjax/nope.js")
         self.assertEqual(status, 404)
 
 

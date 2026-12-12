@@ -15,7 +15,7 @@ TITLE_PREFIXES = ("Sandbox:", "RonzzIT talk:", "RonzzIT:")
 SANDBOX_PREFIX = "Sandbox:"
 TAG_RE = re.compile(r"<[^>]+>")
 # Bump when the rendered document shape changes, so old cache entries miss.
-DIGEST_SCHEMA = b"wv3"
+DIGEST_SCHEMA = b"wv5"
 
 
 def page_title(rel: str) -> str:
@@ -49,9 +49,21 @@ def href_title(href: str) -> str | None:
     return None
 
 
-def digest_of(data: bytes) -> str:
-    """Short stable content digest, used as the cache key and reload token."""
-    return hashlib.sha256(DIGEST_SCHEMA + data).hexdigest()[:16]
+def digest_of(data: bytes, root: str = "", variant: str = "") -> str:
+    """Short stable content digest, used as the cache key and reload token.
+
+    ``root`` and ``variant`` are mixed in when given: identical bytes rendered
+    under two trees (or with/without the MathJax loader) produce different
+    HTML, so both must be part of the key.
+    """
+    digest = hashlib.sha256(DIGEST_SCHEMA)
+    for label, value in ((b"root", root), (b"variant", variant)):
+        if value:
+            digest.update(b"\x00" + label + b"\x00")
+            digest.update(value.encode("utf-8"))
+            digest.update(b"\x00")
+    digest.update(data)
+    return digest.hexdigest()[:16]
 
 
 def display_title(rel: str, displaytitle: str) -> str:

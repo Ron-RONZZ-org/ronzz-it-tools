@@ -18,11 +18,11 @@ class ParseRejected(WikitextViewError):
 
 
 class PathEscape(WikitextViewError):
-    """The requested path resolves outside the mirror root."""
+    """The requested path resolves outside the requested root."""
 
 
 class UnknownPage(WikitextViewError):
-    """No such .wiki file under the mirror root."""
+    """No such .wiki file under the requested root."""
 
 
 class PortUnavailable(WikitextViewError):

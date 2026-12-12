@@ -16,6 +16,6 @@ jobs:
       - name: Compile
         run: python3 -m compileall -q tools
       - name: Shell syntax
-        run: bash -n bin/wview
+        run: bash -n bin/wview tools/install-mathjax.sh
       - name: Unit tests (offline)
         run: python3 -m unittest discover -s tests -p 'test_units.py' -v

@@ -9,43 +9,59 @@ documented by its own runbook page on the internal wiki.
 
 ## wikitext-view / wview
 
-`wikitext-view` is a loopback HTTP server that renders every `.wiki` file in a
-mirror tree through the live wiki's own parser, so the browser shows the page
-with templates, parser functions and maths expanded — not raw markup.
+`wikitext-view` is a loopback HTTP server that renders local `.wiki` files
+through the live wiki's own parser, so the browser shows the page with
+templates, parser functions and maths expanded — not raw markup.
 
 ```bash
-wview                    # index of the whole tree
-wview Runbook/Nvim       # render one page and open it
+wview                    # index of the current directory tree
+wview path/to/file.wiki  # render that file (relative to $PWD)
+wview Runbook/Nvim       # relative to the root (default: $PWD)
 wview Nvim               # same, when the name is unique
 wview --no-open Main     # print the URL only
 wview --stop             # stop the server this tool started
 ```
 
+- **Any local `.wiki` file.** A page is resolved against the current
+  directory (or `--root`/`$WIKITEXT_ROOT`); a target outside the root uses its
+  own directory as the tree. The root travels in the request URL, so a single
+  daemon serves any number of directories without a restart.
 - **Read-only and anonymous.** Pages are parsed with `action=parse` under a
   `Sandbox:<path>` title, so nothing is written, no live page identity is
   borrowed, and no credentials are used or needed.
-- **Cached.** Renders are keyed by content digest; re-opening a page makes
-  zero API calls. With `--offline` the server serves cache only.
+- **Cached.** Renders are keyed by tree + content digest; re-opening a page
+  makes zero API calls. With `--offline` the server serves cache only.
 - **Live reload.** The page polls `/__version` once a second and reloads in
   place when the file changes, keeping scroll position.
 - **Styles.** The wiki's own stylesheets are fetched once and served from
   `/__css/<name>`, so rendering works same-origin and offline afterwards.
+- **Math.** TeX math is typeset client-side by MathJax (as on the wiki):
+  `$…$`/`$$…$$` and the `<math>` tag. The pinned MathJax 4 tree is served
+  locally from `/__static/mathjax/` — never a CDN. Install it once per
+  environment with `tools/install-mathjax.sh` (see below).
 
 ### Requirements
 
 Python 3.9+ (standard library only), `curl`, `xdg-open`. No third-party
-packages, no credentials, no network write access.
+Python packages, no credentials, no network write access.
 
 ### Install
 
 ```bash
 git clone ssh://forgejo@forgejo.ronzz.org/ronzz-org/ronzz-it-tools.git
 ln -s "$PWD/ronzz-it-tools/bin/wview" ~/.local/bin/wview
+tools/install-mathjax.sh        # MathJax 4.1.3 + NewCM font, ~22 MB, gitignored
 ```
 
-The mirror root defaults to
-`~/shared-ronzz-nextcloud/docs/IT/ronzz-it-runbooks/wikitext`; override with
-`--root` or `$WIKITEXT_ROOT`.
+The tree defaults to the current working directory; override with `--root DIR`
+or `$WIKITEXT_ROOT` (for example, to browse the runbook mirror:
+`wview --root ~/shared-ronzz-nextcloud/docs/IT/ronzz-it-runbooks/wikitext`).
+
+`tools/install-mathjax.sh` installs the pinned MathJax 4.1.3 + NewCM font into
+`tools/wv/vendor/mathjax/` (gitignored; checksums pinned to the npm tarballs).
+Without it the server logs a warning and math stays raw; override the location
+with `--mathjax-dir DIR` or `$WVIEW_MATHJAX`.
+
 
 ### Tests
 
@@ -57,10 +73,13 @@ WIKI_LIVE=1 python3 -m unittest tests.test_live_smoke -v      # hits the wiki
 ## Layout
 
 ```
-bin/wview                  # the one-command wrapper
-tools/wikitext_view.py     # CLI entry point
-tools/wv/                  # client, cache, viewer, HTTP server
-tests/                     # offline unit tests + gated live smoke test
+bin/wview                    # the one-command wrapper
+tools/wikitext_view.py       # CLI entry point
+tools/install-mathjax.sh     # pinned MathJax install (gitignored vendor tree)
+tools/wv/                    # client, cache, viewer, HTTP server
+tools/wv/static/             # committed MathJax loader (config for the page)
+tools/wv/vendor/mathjax/     # installed MathJax 4 tree (gitignored)
+tests/                       # offline unit tests + gated live smoke test
 ```
 
 ## License

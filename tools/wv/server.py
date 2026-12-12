@@ -2,6 +2,7 @@
 
 import html as html_lib
 import json
+import mimetypes
 import os
 import re
 import sys
@@ -15,6 +16,24 @@ from .titles import digest_of
 from .viewer import Viewer, wrap_document
 
 CSS_NAME_RE = re.compile(r"^[0-9a-f]{16}\.css$")
+STATIC_DIR = Path(__file__).resolve().parent / "static"
+
+
+def _content_type(path: Path) -> str:
+    suffix = path.suffix.lower()
+    if suffix in (".js", ".mjs"):
+        return "text/javascript; charset=utf-8"
+    if suffix == ".css":
+        return "text/css; charset=utf-8"
+    if suffix == ".json":
+        return "application/json"
+    if suffix == ".woff2":
+        return "font/woff2"
+    if suffix == ".woff":
+        return "font/woff"
+    if suffix == ".svg":
+        return "image/svg+xml"
+    return mimetypes.guess_type(path.name)[0] or "application/octet-stream"
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -25,18 +44,22 @@ class Handler(BaseHTTPRequestHandler):
         split = urllib.parse.urlsplit(self.path)
         path = urllib.parse.unquote(split.path)
         query = urllib.parse.parse_qs(split.query)
+        root = self._root(query)
         try:
             if path == "/__health":
-                self._json({"ok": True, "root": str(self.viewer.root),
-                            "cache": str(self.viewer.store.dir)})
+                self._json({"ok": True, "api": 2, "root": str(self.viewer.root),
+                            "cache": str(self.viewer.store.dir),
+                            "mathjax": self.viewer.mathjax})
             elif path == "/__version":
-                self._version(query)
+                self._version(query, root)
             elif path.startswith("/__css/"):
                 self._stylesheet(path[len("/__css/"):])
+            elif path.startswith("/__static/"):
+                self._static(path[len("/__static/"):])
             elif path in ("/", "/index.html"):
-                self._html(200, self.viewer.index_page())
+                self._html(200, self.viewer.index_page(root))
             elif path.endswith(".wiki"):
-                self._html(200, self.viewer.render(path[1:-len(".wiki")])["html"])
+                self._html(200, self.viewer.render(path[1:-len(".wiki")], root)["html"])
             else:
                 raise UnknownPage(f"no route for {path}")
         except PathEscape as error:
@@ -53,11 +76,18 @@ class Handler(BaseHTTPRequestHandler):
         except WikitextViewError as error:
             self._error(500, "viewer error", str(error))
 
-    def _version(self, query: dict) -> None:
+    @staticmethod
+    def _root(query: dict) -> str:
+        return (query.get("root") or [""])[0]
+
+    def _version(self, query: dict, root: str) -> None:
         rel = (query.get("p") or [""])[0]
         if not rel:
             raise UnknownPage("__version needs ?p=<path>")
-        self._json({"v": digest_of(self.viewer.resolve(rel).read_bytes())})
+        base = self.viewer.effective_root(root)
+        digest = digest_of(self.viewer.resolve(rel, base).read_bytes(),
+                           str(base), self.viewer.shell_variant)
+        self._json({"v": digest})
 
     def _stylesheet(self, name: str) -> None:
         if not CSS_NAME_RE.match(name):
@@ -66,6 +96,29 @@ class Handler(BaseHTTPRequestHandler):
         if not target.is_file():
             raise UnknownPage(f"unknown stylesheet: {name}")
         self._send(200, "text/css; charset=utf-8", target.read_bytes())
+
+    def _static(self, rel: str) -> None:
+        if rel == "mathjax-loader.js":
+            target = STATIC_DIR / rel
+            if not target.is_file():
+                raise UnknownPage(f"unknown static asset: {rel}")
+            self._send(200, "text/javascript; charset=utf-8",
+                       target.read_bytes(), cache="no-cache")
+            return
+        if rel.startswith("mathjax/"):
+            base = self.viewer.mathjax_dir
+            if base is None or not base.is_dir():
+                raise UnknownPage(
+                    "MathJax is not installed; run tools/install-mathjax.sh")
+            target = (base / rel[len("mathjax/"):]).resolve()
+            if not target.is_relative_to(base):
+                raise PathEscape(f"rejected static path: {rel!r}")
+            if not target.is_file():
+                raise UnknownPage(f"unknown MathJax asset: {rel}")
+            self._send(200, _content_type(target), target.read_bytes(),
+                       cache="public, max-age=31536000, immutable")
+            return
+        raise UnknownPage(f"no static asset: {rel}")
 
     def _json(self, payload: dict) -> None:
         self._send(200, "application/json", json.dumps(payload).encode("utf-8"))
@@ -79,11 +132,12 @@ class Handler(BaseHTTPRequestHandler):
                 '<p><a href="/">back to the index</a></p>')
         self._html(status, wrap_document(title, body))
 
-    def _send(self, status: int, content_type: str, body: bytes) -> None:
+    def _send(self, status: int, content_type: str, body: bytes,
+              cache: str = "no-store") -> None:
         self.send_response(status)
         self.send_header("Content-Type", content_type)
         self.send_header("Content-Length", str(len(body)))
-        self.send_header("Cache-Control", "no-store")
+        self.send_header("Cache-Control", cache)
         self.end_headers()
         self.wfile.write(body)
 
