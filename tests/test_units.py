@@ -243,16 +243,19 @@ class ServerTests(unittest.TestCase):
 
 
 class StubClient:
-    """In-memory parser: no network, deterministic HTML for a root test."""
+    """In-memory parser: no network, deterministic HTML for shell tests."""
 
-    def __init__(self):
+    def __init__(self, text: str | None = None, warnings: list | None = None):
         self.calls = 0
         self.offline = False
+        self.text = text
+        self.warnings = warnings or []
 
     def parse(self, text: str, title: str) -> dict:
         self.calls += 1
-        return {"text": f"<p>{text}</p>", "headhtml": "",
-                "displaytitle": title, "revid": 1}
+        return {"text": self.text if self.text is not None else f"<p>{text}</p>",
+                "headhtml": "", "displaytitle": title, "revid": 1,
+                "warnings": self.warnings}
 
     def get_bytes(self, url: str) -> bytes:
         return b""
@@ -315,6 +318,43 @@ class RootSelectionTests(unittest.TestCase):
         status, body = self.get(f"/?root={b_query}")
         self.assertEqual(status, 200)
         self.assertIn(f"root={b_query}".encode(), body)
+
+
+LANGUAGE_BAR = (
+    '<div class="languages-bar"><p><b>Languages:</b> '
+    '<a class="mw-selflink selflink">English</a> · '
+    '<a href="/index.php?title=Sandbox:P/fr&amp;action=edit&amp;redlink=1"'
+    ' class="new">français</a></p></div>'
+)
+
+
+class ShellChromeTests(unittest.TestCase):
+    """The preview chrome: no language bar, the real file path on top."""
+
+    def setUp(self):
+        self.tmp = Path(tempfile.mkdtemp())
+        (self.tmp / "root").mkdir()
+        (self.tmp / "root" / "P.wiki").write_text("plain", encoding="utf-8")
+
+    def viewer(self, text: str) -> Viewer:
+        return Viewer(self.tmp / "root", StubClient(text=text),
+                      Store(self.tmp / "cache"), "https://wikibase.ronzz.org")
+
+    def test_language_bar_is_stripped(self):
+        html = self.viewer(LANGUAGE_BAR + "<p>body</p>").render("P")["html"]
+        self.assertNotIn("languages-bar", html)
+        self.assertNotIn("français", html)
+        self.assertIn("<p>body</p>", html)
+
+    def test_language_bar_red_links_do_not_warn(self):
+        html = self.viewer(LANGUAGE_BAR + "<p>body</p>").render("P")["html"]
+        self.assertNotIn("red link", html)
+
+    def test_top_bar_shows_the_local_file_path(self):
+        html = self.viewer("<p>body</p>").render("P")["html"]
+        path = (self.tmp / "root" / "P.wiki").resolve()
+        self.assertIn(f"<code>{path}</code>", html)
+        self.assertNotIn("wikitext-view ·", html)
 
 
 class MathJaxTests(unittest.TestCase):

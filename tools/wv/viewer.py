@@ -16,6 +16,10 @@ ANCHOR_RE = re.compile(r"<a\b[^>]*>", re.IGNORECASE)
 IMG_SRC_RE = re.compile(r'(src=")(/[^"]+")', re.IGNORECASE)
 STYLESHEET_RE = re.compile(r'<link\b[^>]*rel="stylesheet"[^>]*>', re.IGNORECASE)
 HREF_ATTR_RE = re.compile(r'href="([^"]+)"', re.IGNORECASE)
+# The wiki's automatic translation bar links to /fr and /eo copies that do not
+# exist for a local preview (and its red links tripped the banner).
+LANGUAGE_BAR_RE = re.compile(r'<div class="languages-bar">.*?</div>',
+                             re.DOTALL | re.IGNORECASE)
 
 
 def _store_key(root: Path, rel: str) -> str:
@@ -97,11 +101,12 @@ class Viewer:
         except WikiUnreachable as error:
             return self._stale_render(key, rel, error)
 
-        body = self.rewrite_links(parse.get("text", ""), base)
+        text = LANGUAGE_BAR_RE.sub("", parse.get("text", ""), count=1)
+        body = self.rewrite_links(text, base)
         styles = self._cache_stylesheets(parse.get("headhtml", ""))
-        banner = self._banner_for(parse)
+        banner = self._banner_for(text, parse.get("warnings"))
         title = display_title(rel, parse.get("displaytitle", ""))
-        document = _shell(title, body, styles, banner, digest, self.mathjax)
+        document = _shell(title, body, styles, banner, str(path), self.mathjax)
         self.store.put(key, digest, document,
                        {"title": title, "revid": parse.get("revid"),
                         "root": str(base), "rendered_at": _now()})
@@ -169,11 +174,11 @@ class Viewer:
         return ANCHOR_RE.sub(lambda m: rewrite(m.group(0)), body)
 
     @staticmethod
-    def _banner_for(parse: dict) -> str:
+    def _banner_for(text: str, warnings: list | None) -> str:
         messages = []
-        if parse.get("warnings"):
+        if warnings:
             messages.append("the wiki reported parse warnings")
-        redlinks = len(re.findall(r'class="new"', parse.get("text", "")))
+        redlinks = len(re.findall(r'class="new"', text))
         if redlinks:
             messages.append(f"{redlinks} red link(s): the target page is not on the wiki")
         return "; ".join(messages)
@@ -208,7 +213,7 @@ class Viewer:
 # --------------------------------------------------------------------------- #
 
 def _shell(title: str, body: str, styles: list[str], banner: str,
-           digest: str, mathjax: bool = False) -> str:
+           source_path: str, mathjax: bool = False) -> str:
     links = "\n".join(f'<link rel="stylesheet" href="/__css/{name}">'
                       for name in styles)
     notice = (f'<div class="wv-banner">{html_lib.escape(banner)}</div>'
@@ -239,7 +244,7 @@ body {{ margin: 0; background: #fff; color: #202122;
 </head>
 <body>
 <div class="wv-shell">
-<div class="wv-bar">wikitext-view · {html_lib.escape(title)} · <code>{digest}</code></div>
+<div class="wv-bar"><code>{html_lib.escape(source_path)}</code></div>
 {notice}
 <div class="mw-parser-output">{body}</div>
 </div>

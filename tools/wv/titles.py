@@ -15,7 +15,7 @@ TITLE_PREFIXES = ("Sandbox:", "RonzzIT talk:", "RonzzIT:")
 SANDBOX_PREFIX = "Sandbox:"
 TAG_RE = re.compile(r"<[^>]+>")
 # Bump when the rendered document shape changes, so old cache entries miss.
-DIGEST_SCHEMA = b"wv5"
+DIGEST_SCHEMA = b"wv6"
 
 
 def page_title(rel: str) -> str:

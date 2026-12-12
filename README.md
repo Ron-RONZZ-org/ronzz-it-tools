@@ -39,6 +39,9 @@ wview --stop             # stop the server this tool started
   `$…$`/`$$…$$` and the `<math>` tag. The pinned MathJax 4 tree is served
   locally from `/__static/mathjax/` — never a CDN. Install it once per
   environment with `tools/install-mathjax.sh` (see below).
+- **Local chrome.** The top bar shows the rendered file's path, and the wiki's
+  automatic language bar (`/fr`, `/eo`) is dropped — those copies do not exist
+  for a local file.
 
 ### Requirements
 
