@@ -7,7 +7,7 @@ documented by its own runbook page on the internal wiki.
 |---|---|---|
 | `wview` | Renders local `.wiki` files in the browser exactly as the wiki renders them | `RonzzIT:Runbook/RonzzITTools` |
 | `opencode-session-migrate` | Moves opencode sessions from the local DB into the server-side opencode container (export → import → verify) | `RonzzIT:Runbook/OpenCodeSessionMigrate` |
-| `opencode-mount-setup` | Sets up the `/mnt/opencode` SSHFS mount and Neovim buffer-refresh block on a new machine | `RonzzIT:Runbook/ITtools#opencode-mount-setup` |
+| `opencode-mount-setup` | Sets up the `/mnt/opencode` SSHFS mount and Neovim buffer-refresh block on a new machine | `RonzzIT:Runbook/OpenCodeMount` |
 
 ## wikitext-view / wview
 
