@@ -6,6 +6,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 REPO = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO / "tools"))
@@ -88,6 +89,96 @@ class NvimBlockTests(unittest.TestCase):
         init = self.tmp / "init.lua"
         self.assertTrue(oms.ensure_nvim_block(init, "/mnt/opencode", dry_run=True))
         self.assertFalse(init.exists())
+
+
+class SshfsInstallTests(unittest.TestCase):
+    def test_apt_install_command(self):
+        with mock.patch.object(oms.os, "geteuid", return_value=1000), mock.patch.object(
+            oms.shutil, "which", side_effect=lambda name: "/usr/bin/apt-get" if name == "apt-get" else None
+        ):
+            self.assertEqual(
+                oms.sshfs_install_commands(),
+                [["sudo", "apt-get", "install", "-y", "sshfs"]],
+            )
+
+    def test_root_omits_sudo(self):
+        with mock.patch.object(oms.os, "geteuid", return_value=0), mock.patch.object(
+            oms.shutil, "which", side_effect=lambda name: "/usr/bin/apt-get" if name == "apt-get" else None
+        ):
+            self.assertEqual(
+                oms.sshfs_install_commands(),
+                [["apt-get", "install", "-y", "sshfs"]],
+            )
+
+    def test_install_deps_installs_sshfs(self):
+        state = {"installed": False}
+
+        def fake_which(name):
+            if name == "sshfs":
+                return "/usr/bin/sshfs" if state["installed"] else None
+            if name == "apt-get":
+                return "/usr/bin/apt-get"
+            return None
+
+        def fake_run(command, dry_run=False):
+            state["installed"] = True
+            return subprocess.CompletedProcess(command, 0, "", "")
+
+        with mock.patch.object(oms.os, "geteuid", return_value=1000), mock.patch.object(
+            oms.shutil, "which", side_effect=fake_which
+        ), mock.patch.object(oms, "run_command", side_effect=fake_run) as run:
+            oms.ensure_sshfs(install_deps=True)
+        run.assert_called_once_with(
+            ["sudo", "apt-get", "install", "-y", "sshfs"], dry_run=False
+        )
+        self.assertTrue(state["installed"])
+
+    def test_non_interactive_requires_install_deps(self):
+        def fake_which(name):
+            return "/usr/bin/apt-get" if name == "apt-get" else None
+
+        with mock.patch.object(oms.shutil, "which", side_effect=fake_which), mock.patch.object(
+            oms.sys.stdin, "isatty", return_value=False
+        ):
+            with self.assertRaises(oms.MountSetupError) as ctx:
+                oms.ensure_sshfs(install_deps=False)
+        self.assertIn("--install-deps", str(ctx.exception))
+
+    def test_prompt_accepts_install(self):
+        state = {"installed": False}
+
+        def fake_which(name):
+            if name == "sshfs":
+                return "/usr/bin/sshfs" if state["installed"] else None
+            if name == "apt-get":
+                return "/usr/bin/apt-get"
+            return None
+
+        def fake_run(command, dry_run=False):
+            state["installed"] = True
+            return subprocess.CompletedProcess(command, 0, "", "")
+
+        with mock.patch.object(oms.os, "geteuid", return_value=1000), mock.patch.object(
+            oms.shutil, "which", side_effect=fake_which
+        ), mock.patch.object(oms.sys.stdin, "isatty", return_value=True), mock.patch(
+            "builtins.input", return_value="y"
+        ), mock.patch.object(oms, "run_command", side_effect=fake_run) as run:
+            oms.ensure_sshfs(install_deps=False)
+        run.assert_called_once()
+        self.assertTrue(state["installed"])
+
+    def test_prompt_declines(self):
+        def fake_which(name):
+            return "/usr/bin/apt-get" if name == "apt-get" else None
+
+        with mock.patch.object(oms.shutil, "which", side_effect=fake_which), mock.patch.object(
+            oms.sys.stdin, "isatty", return_value=True
+        ), mock.patch("builtins.input", return_value="n"), mock.patch.object(
+            oms, "run_command"
+        ) as run:
+            with self.assertRaises(oms.MountSetupError):
+                oms.ensure_sshfs(install_deps=False)
+        run.assert_not_called()
 
 
 class MountpointTests(unittest.TestCase):

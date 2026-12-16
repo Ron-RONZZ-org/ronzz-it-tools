@@ -120,13 +120,16 @@ opencode-mount-setup --dry-run            # print planned actions without writin
 opencode-mount-setup --remote-host HOST --mountpoint /mnt/opencode
 opencode-mount-setup --identity-file ~/.ssh/opencode_ed25519
 opencode-mount-setup --nvim-init ~/.config/nvim/init.lua
+opencode-mount-setup --install-deps        # install sshfs without prompting when missing
 ```
 
-Requires `sshfs` (Debian/Ubuntu: `sudo apt install sshfs`), a working SSH host
-alias (default `ronzz-linux-server-2`), and a writable mountpoint; if
-`/mnt/opencode` does not exist the script creates it with `sudo`. Re-running is
-idempotent: the unit is rewritten only when its content differs and the Neovim
-block is inserted once.
+Requires `sshfs` (Debian/Ubuntu: `sudo apt install sshfs`). If `sshfs` is
+missing the script offers to install it interactively (apt-get/dnf/zypper/pacman
+supported); pass `--install-deps` to install without prompting, or decline and
+install it manually. Also requires a working SSH host alias (default
+`ronzz-linux-server-2`) and a writable mountpoint; if `/mnt/opencode` does not
+exist the script creates it with `sudo`. Re-running is idempotent: the unit is
+rewritten only when its content differs and the Neovim block is inserted once.
 
 ## Layout
 

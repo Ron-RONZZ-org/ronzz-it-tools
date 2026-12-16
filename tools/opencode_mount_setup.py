@@ -157,6 +157,66 @@ def ensure_nvim_block(init_path: Path, mountpoint: str, dry_run: bool = False) -
     return write_if_changed(init_path, new_content, dry_run=dry_run)
 
 
+def sshfs_install_commands() -> list[list[str]] | None:
+    """Return package-manager commands that install sshfs, or None if unknown."""
+    prefix = [] if os.geteuid() == 0 else ["sudo"]
+    if shutil.which("apt-get"):
+        return [prefix + ["apt-get", "install", "-y", "sshfs"]]
+    if shutil.which("dnf"):
+        return [prefix + ["dnf", "install", "-y", "fuse-sshfs"]]
+    if shutil.which("zypper"):
+        return [prefix + ["zypper", "--non-interactive", "install", "sshfs"]]
+    if shutil.which("pacman"):
+        return [prefix + ["pacman", "-S", "--needed", "--noconfirm", "sshfs"]]
+    return None
+
+
+def display_command(commands: list[list[str]]) -> str:
+    return " && ".join(" ".join(command) for command in commands)
+
+
+def prompt_yes_no(question: str) -> bool:
+    if not sys.stdin.isatty():
+        return False
+    try:
+        answer = input(f"{question} [y/N] ")
+    except EOFError:
+        return False
+    return answer.strip().lower() in ("y", "yes")
+
+
+def ensure_sshfs(install_deps: bool, dry_run: bool = False) -> None:
+    if dry_run or shutil.which("sshfs"):
+        return
+    commands = sshfs_install_commands()
+    if commands is None:
+        raise MountSetupError(
+            "sshfs is not installed and no supported package manager was found; "
+            "install sshfs manually and rerun"
+        )
+    hint = display_command(commands)
+    if install_deps:
+        accepted = True
+    else:
+        if not sys.stdin.isatty():
+            raise MountSetupError(
+                f"sshfs is not installed; install it first (e.g. {hint}) or rerun with --install-deps"
+            )
+        accepted = prompt_yes_no(
+            f"sshfs is not installed. Install it now with `{hint}`?"
+        )
+    if not accepted:
+        raise MountSetupError(
+            f"sshfs is required to mount /mnt/opencode; install it first (e.g. {hint}) and rerun"
+        )
+    for command in commands:
+        run_command(command, dry_run=dry_run)
+    if not shutil.which("sshfs"):
+        raise MountSetupError(
+            "installed sshfs but it is still not found in PATH; check the package manager output and rerun"
+        )
+
+
 def run_command(args: list[str], dry_run: bool = False) -> subprocess.CompletedProcess[str]:
     if dry_run:
         print("[dry-run] " + " ".join(args))
@@ -235,9 +295,10 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
     parser = argparse.ArgumentParser(
         description="Set up the SSHFS /mnt/opencode mount and Neovim autoread block on a new machine.",
         epilog=(
-            "Requires sshfs; on Debian/Ubuntu install it with: sudo apt install sshfs. "
-            "The SSH host alias must resolve (default: ronzz-linux-server-2) and the host "
-            "tree must exist at the remote path (default: /opt/opencode)."
+            "Requires sshfs; if it is missing the script offers to install it (or pass "
+            "--install-deps to install without prompting). The SSH host alias must resolve "
+            "(default: ronzz-linux-server-2) and the host tree must exist at the remote path "
+            "(default: /opt/opencode)."
         ),
     )
     parser.add_argument("--remote-host", default=DEFAULT_REMOTE_HOST)
@@ -258,6 +319,11 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
     )
     parser.add_argument("--skip-nvim", action="store_true", help="do not touch init.lua")
     parser.add_argument("--no-enable", action="store_true", help="write files but do not run systemctl")
+    parser.add_argument(
+        "--install-deps",
+        action="store_true",
+        help="install missing system packages (sshfs) without prompting",
+    )
     parser.add_argument("--dry-run", action="store_true", help="print planned actions without writing or enabling")
     return parser.parse_args(argv)
 
@@ -274,10 +340,8 @@ def main(argv: list[str] | None = None) -> int:
                 raise MountSetupError("systemctl is not available")
             if not shutil.which("findmnt"):
                 raise MountSetupError("findmnt is not available")
-        if not args.dry_run and not args.no_enable and not shutil.which("sshfs"):
-            raise MountSetupError(
-                "sshfs is not installed; install it first (e.g. sudo apt install sshfs) and rerun"
-            )
+        if not args.dry_run and not args.no_enable:
+            ensure_sshfs(install_deps=args.install_deps, dry_run=args.dry_run)
         identity_file = resolve_identity_file(args.identity_file)
         unit = unit_filename(mountpoint)
         unit_path = Path(os.environ.get("XDG_CONFIG_HOME") or "~/.config").expanduser() / "systemd" / "user" / unit

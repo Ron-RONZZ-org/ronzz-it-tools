@@ -72,9 +72,10 @@ tests/test_opencode_mount_setup.py
 
 Sets up the fresh-machine `/mnt/opencode` SSHFS mount of the server
 `/opt/opencode` anchor (`mnt-opencode.mount`) and appends the Neovim
-`autoread`/`checktime` block when missing. No credentials are read or stored;
-the default SSH identity path is used only when present, otherwise SSH config
-resolves the host alias.
+`autoread`/`checktime` block when missing. Offers to install `sshfs` when it is
+missing (`--install-deps` installs without prompting). No credentials are read
+or stored; the default SSH identity path is used only when present, otherwise
+SSH config resolves the host alias.
 
 ### Adding a tool
 
