@@ -16,8 +16,10 @@ jobs:
       - name: Compile
         run: python3 -m compileall -q tools
       - name: Shell syntax
-        run: bash -n bin/wview bin/opencode-session-migrate tools/install-mathjax.sh
+        run: bash -n bin/wview bin/opencode-session-migrate bin/opencode-mount-setup tools/install-mathjax.sh
       - name: Unit tests (offline)
         run: python3 -m unittest discover -s tests -p 'test_units.py' -v
       - name: Unit tests — opencode-session-migrate (offline)
         run: python3 -m unittest discover -s tests -p 'test_opencode_session_migrate.py' -v
+      - name: Unit tests — opencode-mount-setup (offline)
+        run: python3 -m unittest discover -s tests -p 'test_opencode_mount_setup.py' -v

@@ -62,6 +62,20 @@ tests/test_live_smoke.py    # WIKI_LIVE=1, hits wikibase.ronzz.org
    `MathJaxTests` guards the loader inclusion and the static route.
 8. Every file stays under 500 lines; split by module when it grows.
 
+## opencode-mount-setup
+
+```
+bin/opencode-mount-setup
+tools/opencode_mount_setup.py   # systemd user mount unit + Neovim init.lua block
+tests/test_opencode_mount_setup.py
+```
+
+Sets up the fresh-machine `/mnt/opencode` SSHFS mount of the server
+`/opt/opencode` anchor (`mnt-opencode.mount`) and appends the Neovim
+`autoread`/`checktime` block when missing. No credentials are read or stored;
+the default SSH identity path is used only when present, otherwise SSH config
+resolves the host alias.
+
 ### Adding a tool
 
 Add `bin/<tool>`, `tools/<tool>_*`, tests, a README row, and a

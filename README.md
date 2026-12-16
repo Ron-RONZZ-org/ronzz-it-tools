@@ -7,6 +7,7 @@ documented by its own runbook page on the internal wiki.
 |---|---|---|
 | `wview` | Renders local `.wiki` files in the browser exactly as the wiki renders them | `RonzzIT:Runbook/RonzzITTools` |
 | `opencode-session-migrate` | Moves opencode sessions from the local DB into the server-side opencode container (export → import → verify) | `RonzzIT:Runbook/OpenCodeSessionMigrate` |
+| `opencode-mount-setup` | Sets up the `/mnt/opencode` SSHFS mount and Neovim buffer-refresh block on a new machine | `RonzzIT:Runbook/ITtools#opencode-mount-setup` |
 
 ## wikitext-view / wview
 
@@ -107,13 +108,35 @@ Runbook: `RonzzIT:Runbook/OpenCodeSessionMigrate`.
 ln -s "$PWD/ronzz-it-tools/bin/opencode-session-migrate" ~/.local/bin/opencode-session-migrate
 ```
 
+## opencode-mount-setup
+
+Creates the systemd user mount unit that mounts the server's `/opt/opencode`
+layout anchor at `/mnt/opencode` over SSHFS, and appends the Neovim
+`autoread`/`checktime` block to `init.lua` when it is missing.
+
+```bash
+opencode-mount-setup                      # set up for ronzz-linux-server-2:/opt/opencode -> /mnt/opencode
+opencode-mount-setup --dry-run            # print planned actions without writing/enabling
+opencode-mount-setup --remote-host HOST --mountpoint /mnt/opencode
+opencode-mount-setup --identity-file ~/.ssh/opencode_ed25519
+opencode-mount-setup --nvim-init ~/.config/nvim/init.lua
+```
+
+Requires `sshfs` (Debian/Ubuntu: `sudo apt install sshfs`), a working SSH host
+alias (default `ronzz-linux-server-2`), and a writable mountpoint; if
+`/mnt/opencode` does not exist the script creates it with `sudo`. Re-running is
+idempotent: the unit is rewritten only when its content differs and the Neovim
+block is inserted once.
+
 ## Layout
 
 ```
 bin/wview                                # the one-command wrapper
 bin/opencode-session-migrate             # session migration wrapper
+bin/opencode-mount-setup                 # SSHFS mount + Neovim block setup wrapper
 tools/wikitext_view.py                   # CLI entry point
 tools/opencode_session_migrate.py        # export/import/verify opencode sessions
+tools/opencode_mount_setup.py            # systemd unit + Neovim init.lua block setup
 tools/install-mathjax.sh                 # pinned MathJax install (gitignored vendor tree)
 tools/wv/                                # client, cache, viewer, HTTP server
 tools/wv/static/                         # committed MathJax loader (config for the page)
