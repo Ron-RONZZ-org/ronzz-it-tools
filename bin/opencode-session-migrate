@@ -1,0 +1,17 @@
+#!/usr/bin/env bash
+# opencode-session-migrate — move opencode sessions from the local DB to the
+# server-side opencode container (export → import → verify, same session ID).
+#
+#   opencode-session-migrate SESSION_ID [SESSION_ID ...]
+#   opencode-session-migrate --dry-run SESSION_ID
+#   opencode-session-migrate --replace SESSION_ID
+#   opencode-session-migrate --directory /home/rongzhou/kodo/repo SESSION_ID
+#
+# See tools/opencode_session_migrate.py --help for all options. No credentials
+# are read or printed.
+
+set -euo pipefail
+
+SELF="$(realpath "${BASH_SOURCE[0]}")"
+ROOT_DIR="$(cd "$(dirname "$SELF")/.." && pwd)"
+exec python3 "$ROOT_DIR/tools/opencode_session_migrate.py" "$@"

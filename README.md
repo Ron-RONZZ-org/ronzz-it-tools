@@ -6,6 +6,7 @@ documented by its own runbook page on the internal wiki.
 | Tool | What it does | Runbook |
 |---|---|---|
 | `wview` | Renders local `.wiki` files in the browser exactly as the wiki renders them | `RonzzIT:Runbook/RonzzITTools` |
+| `opencode-session-migrate` | Moves opencode sessions from the local DB into the server-side opencode container (export → import → verify) | `RonzzIT:Runbook/OpenCodeSessionMigrate` |
 
 ## wikitext-view / wview
 
@@ -73,16 +74,51 @@ python3 -m unittest discover -s tests -p 'test_units.py' -v   # offline
 WIKI_LIVE=1 python3 -m unittest tests.test_live_smoke -v      # hits the wiki
 ```
 
+## opencode-session-migrate
+
+Moves an opencode v2 session from the desktop's database into the server-side
+opencode container, keeping the session ID and location. It exports locally
+(`opencode --standalone session export`), uploads the JSON to the container,
+imports it (`session import --directory`), then re-exports from the server and
+verifies message IDs, title and directory.
+
+```bash
+opencode-session-migrate SESSION_ID                  # migrate one session
+opencode-session-migrate --dry-run SESSION_ID        # validate the local export only
+opencode-session-migrate --replace SESSION_ID        # delete an existing server copy first
+opencode-session-migrate --directory /home/rongzhou/kodo/repo SESSION_ID
+```
+
+- Defaults match the ronzz.ORG deployment: ssh `ronzz-linux-server-2`,
+  container `opencode`, server URL `http://127.0.0.1:4096`, remote temp dir
+  `/home/rongzhou/tmp`, local binary `~/.opencode/bin/opencode`.
+- No credentials are read or printed: remote commands run via `ssh` +
+  `docker exec`, where `OPENCODE_PASSWORD` is already in the container env.
+  The local temp JSON is 0600 and the remote temp file is removed in a
+  `finally` block.
+- Fails with an actionable error if the session already exists on the server
+  (use `--replace`), if the server import fails, or if verification differs.
+
+Runbook: `RonzzIT:Runbook/OpenCodeSessionMigrate`.
+
+### Install
+
+```bash
+ln -s "$PWD/ronzz-it-tools/bin/opencode-session-migrate" ~/.local/bin/opencode-session-migrate
+```
+
 ## Layout
 
 ```
-bin/wview                    # the one-command wrapper
-tools/wikitext_view.py       # CLI entry point
-tools/install-mathjax.sh     # pinned MathJax install (gitignored vendor tree)
-tools/wv/                    # client, cache, viewer, HTTP server
-tools/wv/static/             # committed MathJax loader (config for the page)
-tools/wv/vendor/mathjax/     # installed MathJax 4 tree (gitignored)
-tests/                       # offline unit tests + gated live smoke test
+bin/wview                                # the one-command wrapper
+bin/opencode-session-migrate             # session migration wrapper
+tools/wikitext_view.py                   # CLI entry point
+tools/opencode_session_migrate.py        # export/import/verify opencode sessions
+tools/install-mathjax.sh                 # pinned MathJax install (gitignored vendor tree)
+tools/wv/                                # client, cache, viewer, HTTP server
+tools/wv/static/                         # committed MathJax loader (config for the page)
+tools/wv/vendor/mathjax/                 # installed MathJax 4 tree (gitignored)
+tests/                                   # offline unit tests + gated live smoke test
 ```
 
 ## License
