@@ -75,9 +75,12 @@ Sets up the fresh-machine `/mnt/opencode` SSHFS mount of the server
 `autoread`/`checktime` block when missing. Offers to install `sshfs` when it is
 missing (`--install-deps` installs without prompting). The mount defaults to
 `allow_other` and ensures `user_allow_other` in `/etc/fuse.conf` (via sudo) so
-root and local users can traverse it; `--no-allow-other` disables this. No
-credentials are read or stored; the default SSH identity path is used only
-when present, otherwise SSH config resolves the host alias.
+root and local users can traverse it; `--no-allow-other` disables this. After
+enabling the unit it checks the live mount options via `findmnt` and restarts
+the unit if `allow_other` differs from the requested setting (even when the
+unit file was already current), failing loudly if the restart does not take
+effect. No credentials are read or stored; the default SSH identity path is
+used only when present, otherwise SSH config resolves the host alias.
 
 ### Adding a tool
 

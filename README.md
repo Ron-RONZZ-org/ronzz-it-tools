@@ -150,8 +150,10 @@ exist the script creates it with `sudo`. By default the mount options include
 for `sudo bash …` over `/mnt/opencode`); the script ensures
 `user_allow_other` is set in `/etc/fuse.conf` with `sudo`. `--no-allow-other`
 opts out. Re-running is idempotent: the unit is rewritten only when its content
-differs (the active mount is restarted when the unit changes) and the Neovim
-block is inserted once.
+differs, the Neovim block is inserted once, and the **live** mount options
+(`findmnt -o OPTIONS`) are checked against the expected `allow_other` setting —
+a stale mount is restarted even when the unit file is already current. The
+final output reports `active: allow_other=yes|no`.
 
 ## Layout
 
