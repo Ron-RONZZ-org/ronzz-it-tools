@@ -93,10 +93,11 @@ for f in "${TARGET_FILES[@]}"; do
 	# Match the whole reference — optional tag, optional digest — and replace
 	# it with the digest alone. Anchoring on the repository name keeps the
 	# rewrite from touching a different image that merely shares a prefix.
+	# A trailing comment on the line is kept.
 	if ! grep -qE "^[[:space:]]*image:[[:space:]]*${IMAGE_REPO}([:@]|[[:space:]]|$)" "$f"; then
 		fail "no pin for $IMAGE_REPO found in $f (nothing to rewrite)"
 	fi
-	sed -i -E "s#^([[:space:]]*image:[[:space:]]*)${IMAGE_REPO}(:[^@[:space:]]+)?(@sha256:[0-9a-f]+)?[[:space:]]*\$#\1${DIGEST}#" "$f"
+	sed -i -E "s|^([[:space:]]*image:[[:space:]]*)${IMAGE_REPO}(:[^@[:space:]]+)?(@sha256:[0-9a-f]+)?([[:space:]]*#.*)?\$|\1${DIGEST}\4|" "$f"
 
 	# A rewrite that matched nothing must fail the deploy, not pass silently.
 	if ! grep -qF "$DIGEST" "$f"; then
