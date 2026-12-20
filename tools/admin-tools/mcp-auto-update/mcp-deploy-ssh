@@ -11,6 +11,11 @@
 #   <group>  key in services.conf (the service set to deploy)
 #   <tag>    the image tag the CI published, e.g. sha-1a2b3c4
 #
+# The command arrives as the first argument (the forced command in
+# authorized_keys passes "$SSH_ORIGINAL_COMMAND" through sudo, which strips
+# the variable itself); SSH_ORIGINAL_COMMAND is the fallback for a direct
+# call.
+#
 # Example (what the workflow runs over ssh):
 #   ssh -i deploy_key ubuntu@host "mcp-deploy svg-mcp sha-345a9dc"
 
@@ -28,8 +33,9 @@ refuse() {
 [ -r "$CONF" ] || refuse "allowlist not readable: $CONF"
 [ -x "$DEPLOY_BIN" ] || refuse "deploy binary not executable: $DEPLOY_BIN"
 
-read -r -a argv <<<"${SSH_ORIGINAL_COMMAND:-}"
-[ "${#argv[@]}" -ge 2 ] || refuse "expected 'mcp-deploy <group> <tag>', got '${SSH_ORIGINAL_COMMAND:-}'"
+COMMAND="${1:-${SSH_ORIGINAL_COMMAND:-}}"
+read -r -a argv <<<"$COMMAND"
+[ "${#argv[@]}" -ge 2 ] || refuse "expected 'mcp-deploy <group> <tag>', got '${COMMAND}'"
 
 case "${argv[0]}" in
 mcp-deploy)

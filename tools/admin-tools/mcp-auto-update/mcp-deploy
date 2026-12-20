@@ -49,7 +49,7 @@ shift 2
 TARGET_FILES=("$@")
 
 case "$IMAGE_REF" in
-*:*@* | *@sha256:*) ;;
+*:* | *@sha256:*) ;;
 *) fail "image reference must carry a tag or a digest: $IMAGE_REF" ;;
 esac
 [ -f "${TARGET_FILES[0]}" ] || fail "compose file not found: ${TARGET_FILES[0]}"

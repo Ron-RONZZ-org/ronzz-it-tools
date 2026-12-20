@@ -31,31 +31,35 @@ esac
 
 [ -d "$REPO/.git" ] || fail "not a git checkout: $REPO"
 
+# The checkout belongs to the agent user; git refuses to operate on it as
+# root unless the directory is marked safe.
+GIT=(git -c "safe.directory=$REPO" -C "$REPO")
+
 # A dirty checkout is somebody's work in progress — never overwrite it.
-if [ -n "$(git -C "$REPO" status --porcelain)" ]; then
+if [ -n "$("${GIT[@]}" status --porcelain)" ]; then
 	fail "$REPO has uncommitted changes; refusing to deploy"
 fi
 
-PREVIOUS="$(git -C "$REPO" rev-parse HEAD)"
+PREVIOUS="$("${GIT[@]}" rev-parse HEAD)"
 log "current commit $PREVIOUS, deploying $TARGET"
 
-git -C "$REPO" fetch --quiet origin "$BRANCH"
-if ! git -C "$REPO" merge --ff-only "origin/$BRANCH"; then
+"${GIT[@]}" fetch --quiet origin "$BRANCH"
+if ! "${GIT[@]}" merge --ff-only "origin/$BRANCH"; then
 	fail "fast-forward to origin/$BRANCH failed (not a descendant of $PREVIOUS)"
 fi
-NEW="$(git -C "$REPO" rev-parse HEAD)"
+NEW="$("${GIT[@]}" rev-parse HEAD)"
 log "checkout is now $NEW"
 
 # The workbench ships no third-party runtime dependencies, so the dependency
 # set only changes when the lock file does. When it does, re-sync the venv
 # the unit runs from — and roll back if that fails.
-if git -C "$REPO" diff --quiet "$PREVIOUS" "$NEW" -- pyproject.toml uv.lock; then
+if "${GIT[@]}" diff --quiet "$PREVIOUS" "$NEW" -- pyproject.toml uv.lock; then
 	log "dependencies unchanged"
 else
 	log "dependency files changed — syncing $VENV"
 	if ! VIRTUAL_ENV="$VENV" uv sync --frozen; then
 		log "uv sync failed — rolling back to $PREVIOUS"
-		git -C "$REPO" reset --hard "$PREVIOUS"
+		"${GIT[@]}" reset --hard "$PREVIOUS"
 		fail "dependency sync failed (checkout rolled back)"
 	fi
 fi
@@ -80,6 +84,6 @@ while [ "$SECONDS" -lt "$deadline" ]; do
 done
 
 log "health check timed out — rolling back to $PREVIOUS"
-git -C "$REPO" reset --hard "$PREVIOUS"
+"${GIT[@]}" reset --hard "$PREVIOUS"
 sudo systemctl restart "$UNIT"
 fail "$UNIT did not become healthy after deploying $NEW (rolled back to $PREVIOUS)"

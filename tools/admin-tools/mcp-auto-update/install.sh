@@ -63,8 +63,10 @@ path, blob = sys.argv[1], sys.argv[2]
 with open(path, encoding="utf-8") as handle:
     lines = handle.readlines()
 kept = [line for line in lines if blob not in line]
+# sudo strips SSH_ORIGINAL_COMMAND, so the forced command hands the requested
+# command to the wrapper as an argument instead.
 entry = (
-    'command="sudo -n /usr/local/sbin/mcp-deploy-ssh",'
+    'command="sudo -n /usr/local/sbin/mcp-deploy-ssh \\"$SSH_ORIGINAL_COMMAND\\"",'
     "restrict ssh-ed25519 " + blob + " mcp-deploy@github-actions\n"
 )
 with open(path, "w", encoding="utf-8") as handle:
