@@ -3,6 +3,19 @@
     "freecad": [
       {
         "arch": "x86_64",
+        "asset_url": "https://forgejo.ronzz.org/ronzz-org/ronzz-it-tools/releases/download/freecad-26.3/FreeCAD_26.3-Linux-x86_64.AppImage",
+        "filename": "FreeCAD_26.3-Linux-x86_64.AppImage",
+        "kind": "freecad",
+        "published": "2026-12-20T16:37:30Z",
+        "sha256": "e2028091b1e4168ce75f62f49e9a6694932f7865911a712efed1368ee96c39b2",
+        "size": 767343096,
+        "source_url": "https://github.com/FreeCAD/FreeCAD/releases/download/26.3/FreeCAD_26.3-Linux-x86_64.AppImage",
+        "tag": "freecad-26.3",
+        "verification": "sha256-verified-on-server; offscreen-smoke-test-on-workstation",
+        "version": "26.3"
+      },
+      {
+        "arch": "x86_64",
         "asset_url": "https://forgejo.ronzz.org/ronzz-org/ronzz-it-tools/releases/download/freecad-1.1.4/FreeCAD_1.1.4-Linux-x86_64-py311.AppImage",
         "filename": "FreeCAD_1.1.4-Linux-x86_64-py311.AppImage",
         "kind": "freecad",
@@ -33,5 +46,5 @@
     ]
   },
   "schema": 1,
-  "updated": "2026-12-20T10:27:02Z"
+  "updated": "2026-12-20T16:37:34Z"
 }
