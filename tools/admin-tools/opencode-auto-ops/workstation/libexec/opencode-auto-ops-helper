@@ -293,6 +293,14 @@ freecad_update() {
   local url filename expected_sha
   IFS=$'\t' read -r url filename expected_sha <<<"$meta"
   [ "$expected_sha" = "$sha" ] || die "manifest sha256 mismatch for $version"
+  prune_other_appimages() {
+    local current="$1" old
+    while IFS= read -r old; do
+      [ -n "$old" ] || continue
+      rm -f -- "$old"
+      say "freecad: removed old AppImage $(basename "$old")"
+    done < <(find "$apps" -maxdepth 1 -type f -name 'FreeCAD_*.AppImage' ! -name "$current" -print 2>/dev/null)
+  }
   local target="$apps/$filename"
   if [ -f "$target" ] && [ "$(sha256sum "$target" | awk '{print $1}')" = "$sha" ]; then
     say "freecad: $filename already installed (sha256 verified)"
@@ -303,6 +311,7 @@ freecad_update() {
       chown -h "$TARGET_UID:$TARGET_GID" "$apps/FreeCAD.AppImage"
       say "freecad: active symlink -> $filename"
     fi
+    prune_other_appimages "$filename"
     return 0
   fi
   local dl="$staging/$filename"
@@ -346,6 +355,7 @@ freecad_update() {
   ln -sfn "$filename" "$apps/FreeCAD.AppImage"
   chown -h "$TARGET_UID:$TARGET_GID" "$apps/FreeCAD.AppImage"
   say "freecad: active symlink $old_link -> $filename"
+  prune_other_appimages "$filename"
   say "freecad: updated to $version ($sha)"
 }
 

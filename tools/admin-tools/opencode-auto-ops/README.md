@@ -92,8 +92,10 @@ update-all
   (`<sha256>` must match `arch: x86_64`), downloads the AppImage from the
   Forgejo release asset, verifies SHA256, runs the mandatory offscreen smoke
   test (`FreeCAD.Version()`), installs it to
-  `~/Applications/FreeCAD_<version>-Linux-x86_64-py311.AppImage`, and points the
-  `~/Applications/FreeCAD.AppImage` symlink at it. The old AppImage is kept.
+  `~/Applications/FreeCAD_<version>-Linux-x86_64.AppImage` (or the legacy
+  `-py311` name), and points the `~/Applications/FreeCAD.AppImage` symlink at
+  it. After a successful update (or when the target is already installed),
+  other `~/Applications/FreeCAD_*.AppImage` files are deleted.
   If the target version is already installed with the same sha256 it skips the
   download and smoke test (reports already installed).
 - `freecad-ai update <ref>`: separate verb. Resolves `<ref>` (branch/tag/commit
