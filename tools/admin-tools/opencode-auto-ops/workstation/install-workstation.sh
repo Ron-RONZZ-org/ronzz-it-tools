@@ -80,6 +80,32 @@ for c in ssh ssh-keygen sshd sudo visudo systemctl git curl python3 awk install 
   command -v "$c" >/dev/null 2>&1 || die "required command not found: $c"
 done
 
+# The isolated ops account has no SSH config, so resolve the server hostname
+# using the invoking SSH user's config (e.g. HostName -> public IP) and bake
+# the effective target into the tunnel unit.
+SSH_USER_HOME="$(getent passwd "$SSH_USER" | cut -d: -f6 || true)"
+TUNNEL_SSH_HOST="$SERVER_HOST"
+TUNNEL_SSH_PORT="$SERVER_SSH_PORT"
+TUNNEL_SSH_JUMP=""
+if [ -n "$SSH_USER_HOME" ] && [ -d "$SSH_USER_HOME" ] && command -v runuser >/dev/null 2>&1; then
+  SSH_G="$(runuser -u "$SSH_USER" -- env HOME="$SSH_USER_HOME" ssh -G "$SERVER_HOST" 2>/dev/null || true)"
+  resolved_host="$(awk '$1 == "hostname" {print $2; exit}' <<<"$SSH_G")"
+  resolved_port="$(awk '$1 == "port" {print $2; exit}' <<<"$SSH_G")"
+  resolved_jump="$(awk '$1 == "proxyjump" {print $2; exit}' <<<"$SSH_G")"
+  [ -n "$resolved_host" ] && TUNNEL_SSH_HOST="$resolved_host"
+  [ -n "$resolved_port" ] && TUNNEL_SSH_PORT="$resolved_port"
+  if [ -n "$resolved_jump" ] && [ "$resolved_jump" != "none" ]; then
+    TUNNEL_SSH_JUMP="$resolved_jump"
+  fi
+fi
+[[ "$TUNNEL_SSH_HOST" =~ ^[A-Za-z0-9._:-]+$ ]] || die "invalid resolved tunnel host: $TUNNEL_SSH_HOST"
+[[ "$TUNNEL_SSH_PORT" =~ ^[0-9]{1,5}$ ]] || die "invalid resolved tunnel port: $TUNNEL_SSH_PORT"
+[[ -z "$TUNNEL_SSH_JUMP" || "$TUNNEL_SSH_JUMP" =~ ^[A-Za-z0-9._:@,+-]+$ ]] || die "invalid resolved tunnel proxyjump: $TUNNEL_SSH_JUMP"
+if ! [[ "$TUNNEL_SSH_HOST" =~ ^[0-9.]+$ || "$TUNNEL_SSH_HOST" == *:* ]] \
+    && ! getent hosts "$TUNNEL_SSH_HOST" >/dev/null 2>&1; then
+  die "cannot resolve tunnel target '$TUNNEL_SSH_HOST' for $OPS_USER; pass --server-host with a resolvable hostname or configure HostName for $SSH_USER"
+fi
+
 read_key() { awk 'NF >= 2 && $1 !~ /^#/ {print $1 " " $2; exit}' "$1"; }
 OPS_KEY_LINE="$(read_key "$OPS_PUBKEY_FILE")"
 SERVER_KEY_LINE="$(read_key "$SERVER_HOST_KEY_FILE")"
@@ -217,15 +243,19 @@ if [ ! -f "$TUNNEL_KEY" ]; then
   fi
 fi
 
+TUNNEL_SSH_OPTIONS="-o HostName=$TUNNEL_SSH_HOST -o HostKeyAlias=$SERVER_HOST -o CheckHostIP=no -p $TUNNEL_SSH_PORT"
+if [ -n "$TUNNEL_SSH_JUMP" ]; then
+  TUNNEL_SSH_OPTIONS="$TUNNEL_SSH_OPTIONS -J $TUNNEL_SSH_JUMP"
+fi
 TUNNEL_UNIT="[Unit]
-Description=opencode-auto-ops reverse SSH tunnel to $SERVER_HOST
+Description=opencode-auto-ops reverse SSH tunnel to $SERVER_HOST ($TUNNEL_SSH_HOST)
 After=network-online.target
 Wants=network-online.target
 
 [Service]
 User=$OPS_USER
 Group=$OPS_USER
-ExecStart=/usr/bin/ssh -NT -i $TUNNEL_KEY -o BatchMode=yes -o IdentitiesOnly=yes -o ServerAliveInterval=30 -o ServerAliveCountMax=3 -o ExitOnForwardFailure=yes -o StrictHostKeyChecking=yes -o UserKnownHostsFile=$CONFIG_DIR/known_hosts -R 127.0.0.1:$TUNNEL_PORT:127.0.0.1:$OPS_SSHD_PORT $TUNNEL_USER_ON_SERVER@$SERVER_HOST
+ExecStart=/usr/bin/ssh -NT -i $TUNNEL_KEY $TUNNEL_SSH_OPTIONS -o BatchMode=yes -o IdentitiesOnly=yes -o ServerAliveInterval=30 -o ServerAliveCountMax=3 -o ExitOnForwardFailure=yes -o StrictHostKeyChecking=yes -o UserKnownHostsFile=$CONFIG_DIR/known_hosts -R 127.0.0.1:$TUNNEL_PORT:127.0.0.1:$OPS_SSHD_PORT $TUNNEL_USER_ON_SERVER@$SERVER_HOST
 Restart=always
 RestartSec=5
 
@@ -324,7 +354,7 @@ else
   ssh_as_user "cat > '$remote_tmp/tunnel.pub'" < "$TUNNEL_KEY.pub"
   ssh_as_user "cat > '$remote_tmp/ops-host.pub'" < "$SSHD_HOSTKEY.pub"
   cleanup_remote_tmp() { ssh_as_user "rm -rf '$remote_tmp'" >/dev/null 2>&1 || true; }
-  if ! ssh_as_user "sudo -n '$remote_script_dir/install-server.sh' --add-host '$HOST_NAME=$TUNNEL_PORT'"; then
+  if ! ssh_as_user "sudo -n '$remote_script_dir/install-server.sh' --no-next-steps --add-host '$HOST_NAME=$TUNNEL_PORT'"; then
     cleanup_remote_tmp
     die "server install-server.sh --add-host failed"
   fi
@@ -334,14 +364,23 @@ else
   fi
   cleanup_remote_tmp
   systemctl restart opencode-auto-ops-tunnel.service
+  probe_output=""
   for attempt in 1 2 3 4 5; do
     sleep 2
-    if ssh_as_user "timeout 15 opencode-auto-ops '$HOST_NAME' status" >/dev/null 2>&1; then
+    if probe_output="$(ssh_as_user "timeout 15 opencode-auto-ops '$HOST_NAME' status" 2>&1)"; then
       say "registered and verified: opencode-auto-ops $HOST_NAME status succeeds"
+      probe_output=""
       break
     fi
     if [ "$attempt" = 5 ]; then
-      say "warning: registration succeeded, but the status probe did not succeed yet; inspect opencode-auto-ops-tunnel.service and run 'opencode-auto-ops $HOST_NAME status' on the server"
+      tunnel_state="$(systemctl is-active opencode-auto-ops-tunnel.service 2>/dev/null || true)"
+      say "warning: registration succeeded, but the status probe did not succeed yet"
+      say "  tunnel service on this workstation: ${tunnel_state:-unknown} (systemctl status opencode-auto-ops-tunnel.service --no-pager -l)"
+      if [ -n "$probe_output" ]; then
+        printf '  probe output: %s\n' "$probe_output" >&2
+      fi
+      say "  diagnose on this workstation: sudo journalctl -u opencode-auto-ops-tunnel.service -n 30 --no-pager"
+      say "  diagnose on the server: opencode-auto-ops $HOST_NAME status"
     fi
   done
 fi

@@ -198,8 +198,14 @@ copies the two public keys to the server, runs
 `register-workstation.sh`, restarts the tunnel, and verifies
 `opencode-auto-ops <host> status` from the server. It runs the SSH transport as
 `${SUDO_USER:-rongzhou}` (or `--ssh-user`) so the existing workstation SSH
-config and key are used. Options: `--host NAME`, `--ssh-user USER`,
-`--server-repo /path/on/server/ronzz-it-tools` (default
+config and key are used. Because the isolated `opencode-auto-ops` account has
+no SSH config, the installer resolves the effective server target via
+`ssh -G <server-host>` as that user (`HostName`, `Port`, `ProxyJump`) and bakes
+`HostName`/`HostKeyAlias`/`-p`/`-J` into the tunnel unit; the alias itself must
+still resolve for the ops user or be replaced by a resolvable `--server-host`.
+The server `install-server.sh` is called with `--no-next-steps` so the manual
+next-steps footer is not printed during auto-registration. Options: `--host NAME`,
+`--ssh-user USER`, `--server-repo /path/on/server/ronzz-it-tools` (default
 `/opt/opencode/home/rongzhou/repo/ronzz-it-tools`), `--skip-server-register`.
 
 If SSH access is unavailable or registration is skipped, it prints the two

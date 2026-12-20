@@ -12,11 +12,12 @@ set -euo pipefail
 
 SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 DRY_RUN=0
+NO_NEXT_STEPS=0
 ADD_HOSTS=()
 
 usage() {
   printf '%s\n' \
-    "Usage: sudo $0 [--dry-run] [--add-host NAME=PORT ...]" \
+    "Usage: sudo $0 [--dry-run] [--no-next-steps] [--add-host NAME=PORT ...]" \
     "" \
     "Server-side setup for opencode-auto-ops reverse tunnels."
 }
@@ -31,6 +32,7 @@ run() {
 while [ "$#" -gt 0 ]; do
   case "$1" in
     --dry-run) DRY_RUN=1; shift ;;
+    --no-next-steps) NO_NEXT_STEPS=1; shift ;;
     --add-host)
       [ "$#" -ge 2 ] || die "--add-host needs NAME=PORT"
       ADD_HOSTS+=("$2"); shift 2 ;;
@@ -190,6 +192,7 @@ if [ "$DRY_RUN" = 1 ]; then
   exit 0
 fi
 
+if [ "$NO_NEXT_STEPS" != 1 ]; then
 cat <<EOF
 
 Server-side setup complete.
@@ -204,3 +207,4 @@ Next steps:
        --host <host> --port <port> \\
        --tunnel-pubkey <file> --ops-host-key <file>
 EOF
+fi
