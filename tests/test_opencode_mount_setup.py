@@ -60,6 +60,52 @@ class MountUnitTests(unittest.TestCase):
         self.assertIn("default_permissions,fsname=opencode", strict)
 
 
+class ActiveMountOptionsTests(unittest.TestCase):
+    def test_mount_option_enabled(self):
+        self.assertTrue(oms.mount_option_enabled("rw,default_permissions,allow_other", "allow_other"))
+        self.assertFalse(oms.mount_option_enabled("rw,allow_other_extra", "allow_other"))
+        self.assertFalse(oms.mount_option_enabled("rw,default_permissions", "allow_other"))
+
+    def test_restarts_when_live_options_are_stale(self):
+        with mock.patch.object(
+            oms, "active_mount_options",
+            side_effect=["rw,default_permissions", "rw,default_permissions,allow_other"],
+        ), mock.patch.object(oms, "run_command") as run:
+            changed = oms.ensure_active_mount_options("mnt-opencode.mount", "/mnt/opencode", True)
+        self.assertTrue(changed)
+        run.assert_called_once_with(
+            ["systemctl", "--user", "restart", "mnt-opencode.mount"], dry_run=False
+        )
+
+    def test_no_restart_when_live_options_match(self):
+        with mock.patch.object(
+            oms, "active_mount_options", return_value="rw,default_permissions,allow_other"
+        ), mock.patch.object(oms, "run_command") as run:
+            changed = oms.ensure_active_mount_options("mnt-opencode.mount", "/mnt/opencode", True)
+        self.assertFalse(changed)
+        run.assert_not_called()
+
+    def test_restarts_for_no_allow_other_when_present(self):
+        with mock.patch.object(
+            oms, "active_mount_options",
+            side_effect=["rw,default_permissions,allow_other", "rw,default_permissions"],
+        ), mock.patch.object(oms, "run_command") as run:
+            changed = oms.ensure_active_mount_options("mnt-opencode.mount", "/mnt/opencode", False)
+        self.assertTrue(changed)
+        run.assert_called_once_with(
+            ["systemctl", "--user", "restart", "mnt-opencode.mount"], dry_run=False
+        )
+
+    def test_raises_if_option_still_missing_after_restart(self):
+        with mock.patch.object(
+            oms, "active_mount_options", return_value="rw,default_permissions"
+        ), mock.patch.object(oms, "run_command") as run:
+            with self.assertRaises(oms.MountSetupError) as ctx:
+                oms.ensure_active_mount_options("mnt-opencode.mount", "/mnt/opencode", True)
+        self.assertIn("active mount options", str(ctx.exception))
+        run.assert_called_once()
+
+
 class FuseConfTests(unittest.TestCase):
     def test_detects_active_and_ignores_comments(self):
         conf = Path(tempfile.mkdtemp()) / "fuse.conf"

@@ -287,6 +287,47 @@ def ensure_fuse_allow_other(path: str = DEFAULT_FUSE_CONF, dry_run: bool = False
     return True
 
 
+def active_mount_options(mountpoint: str) -> str | None:
+    """Return the live mount options from findmnt, or None if not mounted."""
+    result = subprocess.run(
+        ["findmnt", "-n", "-o", "OPTIONS", "--mountpoint", mountpoint],
+        text=True, capture_output=True,
+    )
+    if result.returncode != 0 or not result.stdout.strip():
+        return None
+    return result.stdout.strip()
+
+
+def mount_option_enabled(options: str, option: str) -> bool:
+    return option in {part.strip() for part in options.split(",") if part.strip()}
+
+
+def ensure_active_mount_options(unit: str, mountpoint: str, allow_other: bool,
+                                dry_run: bool = False) -> bool:
+    """Make the live mount options match the allow_other setting.
+
+    Returns True when the mount had to be restarted. Raises MountSetupError if
+    the option still differs after a restart.
+    """
+    options = active_mount_options(mountpoint)
+    if options is None:
+        raise MountSetupError(f"cannot inspect active mount options for {mountpoint}")
+    current = mount_option_enabled(options, "allow_other")
+    if current == allow_other:
+        return False
+    run_command(["systemctl", "--user", "restart", unit], dry_run=dry_run)
+    if dry_run:
+        return True
+    options = active_mount_options(mountpoint)
+    if options is None or mount_option_enabled(options, "allow_other") != allow_other:
+        expected = "allow_other" if allow_other else "no allow_other"
+        raise MountSetupError(
+            f"active mount options for {mountpoint} do not match expected ({expected}); "
+            f"inspect: systemctl --user status {unit} and journalctl --user -u {unit}"
+        )
+    return True
+
+
 def enable_unit(unit: str, mountpoint: str, dry_run: bool = False,
                 restart: bool = False) -> None:
     run_command(["systemctl", "--user", "daemon-reload"], dry_run=dry_run)
@@ -401,17 +442,26 @@ def main(argv: list[str] | None = None) -> int:
         if not args.skip_nvim:
             init_path = Path(args.nvim_init).expanduser() if args.nvim_init else default_nvim_init()
             nvim_changed = ensure_nvim_block(init_path, mountpoint, dry_run=args.dry_run)
+        restarted_for_options = False
         if not args.no_enable:
             enable_unit(unit, mountpoint, dry_run=args.dry_run, restart=wrote_unit)
+            if not args.dry_run:
+                restarted_for_options = ensure_active_mount_options(
+                    unit, mountpoint, args.allow_other, dry_run=args.dry_run
+                )
 
         print(f"unit: {unit_path} ({'updated' if wrote_unit else 'already current'})")
+        if restarted_for_options:
+            print("mount: restarted to apply active options")
         if args.allow_other:
             print(f"fuse: {DEFAULT_FUSE_CONF} ({'user_allow_other added' if fuse_changed else 'user_allow_other already present'})")
         if not args.skip_nvim:
             init_path = Path(args.nvim_init).expanduser() if args.nvim_init else default_nvim_init()
             print(f"nvim: {init_path} ({'block added' if nvim_changed else 'block already present'})")
         if not args.no_enable and not args.dry_run:
+            live_options = active_mount_options(mountpoint) or ""
             print(f"mounted: {mountpoint} -> {args.remote_host}:{remote_path}")
+            print(f"active: allow_other={'yes' if mount_option_enabled(live_options, 'allow_other') else 'no'}")
             print(f"check: {mountpoint}/home/rongzhou and {mountpoint}/tmp")
         return 0
     except MountSetupError as exc:
