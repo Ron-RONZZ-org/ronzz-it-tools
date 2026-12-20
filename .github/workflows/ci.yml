@@ -16,7 +16,16 @@ jobs:
       - name: Compile
         run: python3 -m compileall -q tools
       - name: Shell syntax
-        run: bash -n bin/wview bin/opencode-session-migrate bin/opencode-mount-setup tools/install-mathjax.sh
+        run: |
+          for f in bin/wview bin/opencode-session-migrate bin/opencode-mount-setup tools/install-mathjax.sh \
+              tools/admin-tools/opencode-auto-ops/server/opencode-auto-ops \
+              tools/admin-tools/opencode-auto-ops/server/install-server.sh \
+              tools/admin-tools/opencode-auto-ops/server/register-workstation.sh \
+              tools/admin-tools/opencode-auto-ops/workstation/install-workstation.sh \
+              tools/admin-tools/opencode-auto-ops/workstation/libexec/opencode-auto-ops-gateway \
+              tools/admin-tools/opencode-auto-ops/workstation/libexec/opencode-auto-ops-helper; do
+            bash -n "$f"
+          done
       - name: Unit tests (offline)
         run: python3 -m unittest discover -s tests -p 'test_units.py' -v
       - name: Unit tests — opencode-session-migrate (offline)

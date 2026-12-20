@@ -8,6 +8,18 @@ documented by its own runbook page on the internal wiki.
 | `wview` | Renders local `.wiki` files in the browser exactly as the wiki renders them | `RonzzIT:Runbook/RonzzITTools` |
 | `opencode-session-migrate` | Moves opencode sessions from the local DB into the server-side opencode container (export → import → verify) | `RonzzIT:Runbook/OpenCodeSessionMigrate` |
 | `opencode-mount-setup` | Sets up the `/mnt/opencode` SSHFS mount and Neovim buffer-refresh block on a new machine | `RonzzIT:Runbook/OpenCodeMount` |
+| `opencode-auto-ops` | Server-side remote admin of workstations through a reverse SSH tunnel and forced-command gateway (`tools/admin-tools/opencode-auto-ops/`) | `RonzzIT:Runbook/OpenCodeAutoOps` |
+
+## opencode-auto-ops
+
+Administrative tooling under `tools/admin-tools/opencode-auto-ops/` for
+configuring ronzz.ORG workstations from the server. The server wrapper
+`/usr/local/bin/opencode-auto-ops <host> <command>` reaches each workstation
+through its loopback reverse SSH tunnel; the workstation side is a single bash
+installer plus a forced-command gateway and root helper. See
+`tools/admin-tools/opencode-auto-ops/README.md` for the allowed commands
+(apt pass-through, `status`, `logs`, `dotfiles check|apply`, `freecad`,
+`freecad-ai`) and setup/registration steps.
 
 ## wikitext-view / wview
 
@@ -138,8 +150,9 @@ bin/wview                                # the one-command wrapper
 bin/opencode-session-migrate             # session migration wrapper
 bin/opencode-mount-setup                 # SSHFS mount + Neovim block setup wrapper
 tools/wikitext_view.py                   # CLI entry point
-tools/opencode_session_migrate.py        # export/import/verify opencode sessions
-tools/opencode_mount_setup.py            # systemd unit + Neovim init.lua block setup
+tools/opencode/opencode_session_migrate.py  # export/import/verify opencode sessions
+tools/opencode/opencode_mount_setup.py   # systemd unit + Neovim init.lua block setup
+tools/admin-tools/opencode-auto-ops/     # workstation remote admin (server + bash workstation installer)
 tools/install-mathjax.sh                 # pinned MathJax install (gitignored vendor tree)
 tools/wv/                                # client, cache, viewer, HTTP server
 tools/wv/static/                         # committed MathJax loader (config for the page)

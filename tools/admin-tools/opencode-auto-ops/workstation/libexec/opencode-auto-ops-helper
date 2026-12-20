@@ -1,0 +1,419 @@
+#!/usr/bin/env bash
+# opencode-auto-ops helper — root-only fixed procedures called by the
+# forced-command gateway. Never executes caller-supplied shell text; every
+# argument is re-validated here.
+
+set -euo pipefail
+umask 077
+
+HELPER_NAME="opencode-auto-ops-helper"
+CONF="/etc/opencode-auto-ops/workstation.conf"
+STATE_DIR="/var/lib/opencode-auto-ops"
+
+die() { printf '%s: %s\n' "$HELPER_NAME" "$1" >&2; exit "${2:-1}"; }
+say() { printf '%s\n' "$*"; }
+log() {
+  if command -v logger >/dev/null 2>&1; then
+    logger -t "$HELPER_NAME" -- "$*" || true
+  fi
+}
+STAGING_DIR=""
+cleanup_staging() {
+  if [ -n "$STAGING_DIR" ] && [ -d "$STAGING_DIR" ]; then
+    rm -rf "$STAGING_DIR"
+  fi
+}
+trap cleanup_staging EXIT
+
+[ "$(id -u)" -eq 0 ] || die "must run as root"
+
+TARGET_USER="rongzhou"
+DOTFILES_REPO="https://forgejo.ronzz.org/ronzz-org/ronzz-dotfiles.git"
+DOTFILES_BRANCH="main"
+FREECAD_AI_REPO="https://forgejo.ronzz.org/ronzz-org/freecad-ai.git"
+FREECAD_APPIMAGE_TEMPLATE="https://github.com/FreeCAD/FreeCAD/releases/download/{version}/FreeCAD_{version}-Linux-x86_64-py311.AppImage"
+
+if [ -f "$CONF" ]; then
+  [ "$(stat -c '%u' "$CONF")" = "0" ] || die "config $CONF is not root-owned"
+  mode=$((8#$(stat -c '%a' "$CONF")))
+  (( (mode & 8#022) == 0 )) || die "config $CONF must not be group/world writable"
+  # shellcheck disable=SC1090
+  . "$CONF"
+fi
+
+TARGET_HOME=""
+TARGET_UID=""
+TARGET_GID=""
+load_target() {
+  local passwd
+  passwd="$(getent passwd "$TARGET_USER")" || die "target user not found: $TARGET_USER"
+  TARGET_HOME="$(printf '%s' "$passwd" | cut -d: -f6)"
+  TARGET_UID="$(printf '%s' "$passwd" | cut -d: -f3)"
+  TARGET_GID="$(printf '%s' "$passwd" | cut -d: -f4)"
+  [ -n "$TARGET_HOME" ] && [ -d "$TARGET_HOME" ] || die "target home not found for $TARGET_USER"
+}
+
+ensure_state() {
+  install -d -m 0755 -o root -g root "$STATE_DIR"
+  install -d -m 0700 -o root -g root "$STATE_DIR/backups" "$STATE_DIR/staging"
+  install -d -m 0755 -o root -g root "$STATE_DIR/repos"
+}
+
+stamp() { date -u +%Y%m%dT%H%M%SZ; }
+
+cmd_status() {
+  load_target
+  local tunnel_state sshd_state mem disk freecad_line
+  tunnel_state="$(systemctl is-active opencode-auto-ops-tunnel 2>/dev/null || true)"
+  sshd_state="$(systemctl is-active opencode-auto-ops-sshd 2>/dev/null || true)"
+  mem="$(awk '/^MemAvailable:/ {print int($2/1024) " MiB"}' /proc/meminfo 2>/dev/null || echo unknown)"
+  disk="$(df -h / 2>/dev/null | awk 'NR==2 {print $3 "/" $2 " (" $5 ")"}' || echo unknown)"
+  say "host=$(hostname)"
+  say "date=$(date -u +%FT%TZ)"
+  say "kernel=$(uname -r)"
+  say "uptime=$(cut -d. -f1 /proc/uptime 2>/dev/null || echo unknown)s"
+  say "load=$(cut -d' ' -f1-3 /proc/loadavg 2>/dev/null || echo unknown)"
+  say "mem_available=$mem"
+  say "disk_root=$disk"
+  say "tunnel_service=$tunnel_state"
+  say "ops_sshd_service=$sshd_state"
+  print_freecad_status
+  print_freecad_ai_status
+}
+
+print_freecad_status() {
+  load_target
+  local apps="$TARGET_HOME/Applications"
+  local running="" active="none"
+  if pgrep -u "$TARGET_UID" -f 'FreeCAD.*AppImage' >/dev/null 2>&1; then running="yes"; else running="no"; fi
+  if [ -L "$apps/FreeCAD.AppImage" ]; then active="$(readlink "$apps/FreeCAD.AppImage")"; fi
+  say "freecad_running=$running"
+  say "freecad_active_symlink=$active"
+  if [ -d "$apps" ]; then
+    while IFS= read -r f; do
+      [ -n "$f" ] && say "freecad_appimage=$(basename "$f")"
+    done < <(find "$apps" -maxdepth 1 -type f -name 'FreeCAD_*.AppImage' -printf '%p\n' 2>/dev/null | sort)
+  fi
+}
+
+print_freecad_ai_status() {
+  load_target
+  local dir="$TARGET_HOME/.local/share/freecad-ai"
+  local link="$TARGET_HOME/.local/share/FreeCAD/v1-1/Mod/freecad-ai"
+  local head="missing" branch=""
+  if [ -d "$dir" ]; then
+    if [ -d "$dir/.git" ]; then
+      head="$(git -c safe.directory="$dir" -C "$dir" rev-parse --short HEAD 2>/dev/null || echo unknown)"
+      branch="$(git -c safe.directory="$dir" -C "$dir" rev-parse --abbrev-ref HEAD 2>/dev/null || echo unknown)"
+    else
+      head="present-no-git"
+    fi
+  fi
+  say "freecad_ai_path=$dir"
+  say "freecad_ai_head=$head"
+  say "freecad_ai_branch=$branch"
+  if [ -L "$link" ]; then say "freecad_ai_link=$(readlink "$link")"; else say "freecad_ai_link=absent"; fi
+}
+
+cmd_logs() {
+  local unit="${1:-}" lines="${2:-100}"
+  [[ "$unit" =~ ^[A-Za-z0-9_.@-]+$ ]] || die "invalid unit"
+  [[ "$lines" =~ ^[0-9]{1,4}$ ]] || die "invalid line count"
+  (( lines >= 1 && lines <= 500 )) || die "line count must be 1..500"
+  case "$unit" in
+    opencode-auto-ops-tunnel|opencode-auto-ops-sshd|apt-daily|apt-daily-upgrade|dpkg|unattended-upgrades|systemd-journald)
+      journalctl -u "$unit" -n "$lines" --no-pager -o short-iso ;;
+    *) die "unit not allowed: $unit" ;;
+  esac
+}
+
+# --- dotfiles --------------------------------------------------------------
+DOTFILES_REPO_DIR="$STATE_DIR/repos/ronzz-dotfiles"
+
+fetch_dotfiles() {
+  ensure_state
+  export GIT_TERMINAL_PROMPT=0
+  if [ ! -d "$DOTFILES_REPO_DIR/.git" ]; then
+    rm -rf "$DOTFILES_REPO_DIR"
+    git clone --quiet --depth 1 --branch "$DOTFILES_BRANCH" "$DOTFILES_REPO" "$DOTFILES_REPO_DIR" \
+      || die "failed to clone $DOTFILES_REPO"
+  else
+    git -C "$DOTFILES_REPO_DIR" fetch --quiet --depth 1 origin "$DOTFILES_BRANCH" \
+      || die "failed to fetch $DOTFILES_REPO"
+    git -C "$DOTFILES_REPO_DIR" reset --quiet --hard "origin/$DOTFILES_BRANCH" \
+      || die "failed to reset dotfiles checkout"
+  fi
+  git -C "$DOTFILES_REPO_DIR" log -1 --format='dotfiles_commit=%h' || true
+}
+
+# Manifest format (optional file deploy.tsv in ronzz-dotfiles):
+#   <repo-relative-source><TAB><path-relative-to-target-home>
+MANIFEST=()
+load_manifest() {
+  MANIFEST=()
+  local manifest="$DOTFILES_REPO_DIR/deploy.tsv"
+  [ -f "$manifest" ] || return 0
+  local src dest
+  while IFS=$'\t' read -r src dest || [ -n "${src:-}" ]; do
+    src="${src%$'\r'}"; dest="${dest%$'\r'}"
+    [ -z "${src// }" ] && continue
+    case "$src" in \#*) continue ;; esac
+    [ -n "${dest:-}" ] || die "manifest entry missing destination for $src"
+    case "$src" in /*|*..*) die "invalid manifest source: $src" ;; esac
+    case "$dest" in /*|*..*) die "invalid manifest destination: $dest" ;; esac
+    case "$dest" in .ssh|.ssh/*|.gnupg|.gnupg/*) die "refusing manifest destination: $dest" ;; esac
+    [ -f "$DOTFILES_REPO_DIR/$src" ] || die "manifest source missing: $src"
+    MANIFEST+=("$src"$'\t'"$dest")
+  done < "$manifest"
+}
+
+dotfiles_check() {
+  load_target
+  fetch_dotfiles
+  load_manifest
+  local changed=0 entry src dest cur expected
+  if [ "${#MANIFEST[@]}" -gt 0 ]; then
+    for entry in "${MANIFEST[@]}"; do
+      IFS=$'\t' read -r src dest <<<"$entry"
+      dest="$TARGET_HOME/$dest"
+      if [ ! -f "$dest" ]; then
+        say "MISSING $src -> ${dest#$TARGET_HOME/}"; changed=1
+      elif cmp -s "$DOTFILES_REPO_DIR/$src" "$dest"; then
+        say "OK      $src -> ${dest#$TARGET_HOME/}"
+      else
+        say "CHANGED $src -> ${dest#$TARGET_HOME/}"; changed=1
+      fi
+    done
+  fi
+  expected="$DOTFILES_REPO_DIR/git-hooks"
+  cur="$(readlink "$TARGET_HOME/.git-hooks" 2>/dev/null || true)"
+  if [ "$cur" = "$expected" ]; then say "OK      git-hooks symlink"; else say "CHANGED git-hooks symlink: ${cur:-absent} -> $expected"; changed=1; fi
+  cur="$(git config --file "$TARGET_HOME/.gitconfig" --get core.hooksPath 2>/dev/null || true)"
+  if [ "$cur" = "$TARGET_HOME/.git-hooks" ]; then say "OK      git core.hooksPath"; else say "CHANGED git core.hooksPath: ${cur:-unset} -> $TARGET_HOME/.git-hooks"; changed=1; fi
+  return 0
+}
+
+dotfiles_apply() {
+  load_target
+  fetch_dotfiles
+  load_manifest
+  local ts backup changed=0 entry src dest rel tmp cur expected uid=$TARGET_UID gid=$TARGET_GID
+  ts="$(stamp)"
+  backup="$STATE_DIR/backups/dotfiles-$ts"
+  install -d -m 0700 -o root -g root "$backup"
+  if [ "${#MANIFEST[@]}" -gt 0 ]; then
+    for entry in "${MANIFEST[@]}"; do
+      IFS=$'\t' read -r src dest <<<"$entry"
+      rel="$dest"; dest="$TARGET_HOME/$dest"
+      if [ -f "$dest" ] && cmp -s "$DOTFILES_REPO_DIR/$src" "$dest"; then
+        say "OK      $src -> $rel"; continue
+      fi
+      install -d -o "$uid" -g "$gid" -m 0755 "$(dirname "$dest")"
+      if [ -f "$dest" ]; then
+        install -d -m 0700 -o root -g root "$backup/$(dirname "$rel")"
+        cp -p "$dest" "$backup/$rel"
+      fi
+      tmp="${dest}.opencode-auto-ops-tmp.$$"
+      cp "$DOTFILES_REPO_DIR/$src" "$tmp"
+      chmod --reference="$DOTFILES_REPO_DIR/$src" "$tmp" 2>/dev/null || chmod 0644 "$tmp"
+      chown "$uid:$gid" "$tmp"
+      mv -f "$tmp" "$dest"
+      say "APPLIED $src -> $rel"; changed=1
+    done
+  fi
+
+  expected="$DOTFILES_REPO_DIR/git-hooks"
+  cur="$(readlink "$TARGET_HOME/.git-hooks" 2>/dev/null || true)"
+  if [ "$cur" != "$expected" ]; then
+    if [ -e "$TARGET_HOME/.git-hooks" ] && [ ! -L "$TARGET_HOME/.git-hooks" ]; then
+      mv "$TARGET_HOME/.git-hooks" "$TARGET_HOME/.git-hooks.bak.$ts"
+      say "BACKUP  .git-hooks -> .git-hooks.bak.$ts"
+    fi
+    ln -sfn "$expected" "$TARGET_HOME/.git-hooks"
+    chown -h "$uid:$gid" "$TARGET_HOME/.git-hooks"
+    say "APPLIED git-hooks symlink -> $expected"; changed=1
+  else
+    say "OK      git-hooks symlink"
+  fi
+
+  local gitconfig="$TARGET_HOME/.gitconfig"
+  local old_uid="" old_gid=""
+  if [ -f "$gitconfig" ]; then
+    old_uid="$(stat -c '%u' "$gitconfig")"; old_gid="$(stat -c '%g' "$gitconfig")"
+  fi
+  cur="$(git config --file "$gitconfig" --get core.hooksPath 2>/dev/null || true)"
+  if [ "$cur" != "$TARGET_HOME/.git-hooks" ]; then
+    [ -f "$gitconfig" ] && cp -p "$gitconfig" "$backup/.gitconfig"
+    git config --file "$gitconfig" core.hooksPath "$TARGET_HOME/.git-hooks"
+    if [ -n "$old_uid" ]; then chown "$old_uid:$old_gid" "$gitconfig"; else chown "$uid:$gid" "$gitconfig"; fi
+    say "APPLIED git core.hooksPath -> $TARGET_HOME/.git-hooks"; changed=1
+  else
+    say "OK      git core.hooksPath"
+  fi
+  if [ "$changed" = 0 ]; then say "dotfiles: no changes"; else say "dotfiles: applied (backup: $backup)"; fi
+}
+
+# --- FreeCAD ---------------------------------------------------------------
+cmd_freecad() {
+  local action="${1:-}"
+  case "$action" in
+    status) load_target; print_freecad_status ;;
+    update)
+      [ "$#" -eq 3 ] || die "usage: freecad update <version> <sha256>"
+      freecad_update "$2" "$3" ;;
+    *) die "usage: freecad status | freecad update <version> <sha256>" ;;
+  esac
+}
+
+freecad_update() {
+  local version="$1" sha="$2"
+  load_target
+  [[ "$version" =~ ^[0-9][A-Za-z0-9._-]*$ ]] || die "invalid version"
+  [[ "$sha" =~ ^[0-9a-f]{64}$ ]] || die "invalid sha256"
+  if pgrep -u "$TARGET_UID" -f 'FreeCAD.*AppImage' >/dev/null 2>&1; then
+    die "FreeCAD is running for $TARGET_USER; refusing update"
+  fi
+  ensure_state
+  local apps="$TARGET_HOME/Applications"
+  local filename="FreeCAD_${version}-Linux-x86_64-py311.AppImage"
+  local target="$apps/$filename"
+  local url="${FREECAD_APPIMAGE_TEMPLATE//\{version\}/$version}"
+  local staging; staging="$(mktemp -d "$STATE_DIR/staging/freecad.XXXXXX")"
+  STAGING_DIR="$staging"
+  local dl="$staging/FreeCAD.AppImage"
+  say "freecad: downloading $url"
+  curl --fail --location --silent --show-error --retry 3 --connect-timeout 20 --max-time 1200 -o "$dl" "$url" \
+    || die "download failed: $url"
+  local actual; actual="$(sha256sum "$dl" | awk '{print $1}')"
+  [ "$actual" = "$sha" ] || die "sha256 mismatch: expected $sha got $actual"
+  chmod 0755 "$dl"
+
+  say "freecad: smoke testing $version offscreen"
+  install -d -m 0700 "$staging/home"
+  local out="$staging/smoke.out"
+  if ! timeout 240 env HOME="$staging/home" QT_QPA_PLATFORM=offscreen APPIMAGE_EXTRACT_AND_RUN=1 \
+      "$dl" -c 'import FreeCAD; print(".".join(FreeCAD.Version()[:3]))' >"$out" 2>&1; then
+    tail -n 20 "$out" >&2 || true
+    die "offscreen smoke test failed; existing FreeCAD left untouched"
+  fi
+  local got; got="$(grep -Eo '^[0-9]+(\.[0-9]+){1,3}$' "$out" | tail -n 1 || true)"
+  if [ -n "$got" ] && [ "$got" != "$version" ]; then
+    tail -n 20 "$out" >&2 || true
+    die "smoke test reported version $got, expected $version"
+  fi
+
+  install -d -m 0755 -o "$TARGET_UID" -g "$TARGET_GID" "$apps"
+  if [ -f "$target" ] && [ "$(sha256sum "$target" | awk '{print $1}')" = "$sha" ]; then
+    say "freecad: $filename already installed"
+  else
+    local tmp; tmp="$apps/.$filename.oao-tmp.$$"
+    install -m 0755 -o "$TARGET_UID" -g "$TARGET_GID" "$dl" "$tmp"
+    mv -f "$tmp" "$target"
+    say "freecad: installed $filename"
+  fi
+  local old_link="none"
+  [ -L "$apps/FreeCAD.AppImage" ] && old_link="$(readlink "$apps/FreeCAD.AppImage")"
+  if [ -e "$apps/FreeCAD.AppImage" ] && [ ! -L "$apps/FreeCAD.AppImage" ]; then
+    mv "$apps/FreeCAD.AppImage" "$apps/FreeCAD.AppImage.bak.$(stamp)"
+    say "freecad: backed up previous FreeCAD.AppImage file"
+  fi
+  ln -sfn "$filename" "$apps/FreeCAD.AppImage"
+  chown -h "$TARGET_UID:$TARGET_GID" "$apps/FreeCAD.AppImage"
+  say "freecad: active symlink $old_link -> $filename"
+  say "freecad: updated to $version ($sha)"
+}
+
+# --- freecad-ai workbench --------------------------------------------------
+cmd_freecad_ai() {
+  local action="${1:-}"
+  case "$action" in
+    status) load_target; print_freecad_ai_status ;;
+    update)
+      [ "$#" -eq 2 ] || die "usage: freecad-ai update <ref>"
+      freecad_ai_update "$2" ;;
+    *) die "usage: freecad-ai status | freecad-ai update <ref>" ;;
+  esac
+}
+
+freecad_ai_update() {
+  local ref="$1"
+  load_target
+  [[ "$ref" =~ ^[A-Za-z0-9._/-]+$ ]] || die "invalid ref"
+  case "$ref" in *..*|-*) die "invalid ref" ;; esac
+  if pgrep -u "$TARGET_UID" -f 'FreeCAD.*AppImage' >/dev/null 2>&1; then
+    die "FreeCAD is running for $TARGET_USER; refusing update"
+  fi
+  ensure_state
+  local mirror="$STATE_DIR/repos/freecad-ai.git"
+  export GIT_TERMINAL_PROMPT=0
+  if [ ! -d "$mirror" ]; then
+    git clone --quiet --mirror "$FREECAD_AI_REPO" "$mirror" || die "failed to clone $FREECAD_AI_REPO"
+  else
+    git -C "$mirror" remote update --quiet --prune || die "failed to update mirror"
+  fi
+  local commit=""
+  for candidate in "refs/heads/$ref" "refs/tags/$ref" "$ref"; do
+    commit="$(git -C "$mirror" rev-parse --verify --quiet "${candidate}^{commit}" 2>/dev/null || true)"
+    [ -n "$commit" ] && break
+  done
+  [ -n "$commit" ] || die "ref not found in $FREECAD_AI_REPO: $ref"
+
+  local staging; staging="$(mktemp -d "$STATE_DIR/staging/freecad-ai.XXXXXX")"
+  STAGING_DIR="$staging"
+  local newdir="$staging/freecad-ai"
+  git clone --quiet --no-hardlinks "$mirror" "$newdir" || die "staging clone failed"
+  git -C "$newdir" checkout --quiet --detach "$commit" || die "checkout of $commit failed"
+
+  local uv="/home/$TARGET_USER/.local/bin/uv"
+  [ -x "$uv" ] || uv="$(command -v uv || true)"
+  [ -n "$uv" ] || die "uv not found; refusing to install untested workbench"
+  local testfile="$newdir/tests/unit/test_deepseek_v4.py"
+  [ -f "$testfile" ] || die "unit test file missing in $ref: tests/unit/test_deepseek_v4.py"
+  say "freecad-ai: running unit tests for $ref ($commit)"
+  install -d -m 0700 "$staging/home" "$staging/uv-cache"
+  if ! timeout 300 env HOME="$staging/home" UV_CACHE_DIR="$staging/uv-cache" \
+      "$uv" run --project "$newdir" --with pytest pytest -q "$testfile" >"$staging/test.out" 2>&1; then
+    tail -n 40 "$staging/test.out" >&2 || true
+    die "unit tests failed for $ref; existing workbench left untouched"
+  fi
+  tail -n 3 "$staging/test.out" | sed 's/^/freecad-ai: /'
+
+  local parent="$TARGET_HOME/.local/share"
+  local target="$parent/freecad-ai"
+  install -d -m 0755 -o "$TARGET_UID" -g "$TARGET_GID" "$parent"
+  local ts; ts="$(stamp)"
+  local backup="$STATE_DIR/backups/freecad-ai-$ts"
+  local old_head="none"
+  if [ -d "$target" ]; then
+    if [ -d "$target/.git" ]; then
+      old_head="$(git -c safe.directory="$target" -C "$target" rev-parse --short HEAD 2>/dev/null || echo unknown)"
+    fi
+    mv "$target" "$backup" 2>/dev/null || { cp -a "$target" "$backup" && rm -rf "$target"; }
+    say "freecad-ai: backed up old checkout to $backup"
+  fi
+  if ! mv "$newdir" "$target"; then
+    [ -d "$backup" ] && mv "$backup" "$target"
+    die "failed to install workbench; restored previous checkout"
+  fi
+  chown -R "$TARGET_UID:$TARGET_GID" "$target"
+  local mod="$parent/FreeCAD/v1-1/Mod"
+  if [ -d "$mod" ]; then
+    ln -sfn "$target" "$mod/freecad-ai"
+    chown -h "$TARGET_UID:$TARGET_GID" "$mod/freecad-ai"
+  fi
+  say "freecad-ai: updated $old_head -> $(git -c safe.directory="$target" -C "$target" rev-parse --short HEAD) (ref $ref)"
+}
+
+# --- dispatch --------------------------------------------------------------
+cmd="${1:-}"
+shift || true
+log "cmd=$cmd args=$*"
+case "$cmd" in
+  status) [ "$#" -eq 0 ] || die "usage: status"; cmd_status ;;
+  logs) [ "$#" -eq 2 ] || die "usage: logs <unit> <lines>"; cmd_logs "$1" "$2" ;;
+  dotfiles) [ "$#" -eq 1 ] || die "usage: dotfiles check|apply"
+    case "$1" in check) dotfiles_check ;; apply) dotfiles_apply ;; *) die "usage: dotfiles check|apply" ;; esac ;;
+  freecad) cmd_freecad "$@" ;;
+  freecad-ai) cmd_freecad_ai "$@" ;;
+  *) die "unknown command: ${cmd:-<empty>}" ;;
+esac

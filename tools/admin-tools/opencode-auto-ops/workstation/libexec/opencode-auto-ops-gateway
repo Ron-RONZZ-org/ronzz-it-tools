@@ -1,0 +1,95 @@
+#!/usr/bin/env bash
+# opencode-auto-ops gateway — forced command for the workstation's
+# opencode-auto-ops account. Parses SSH_ORIGINAL_COMMAND and dispatches only
+# the approved commands; never runs a shell on caller-supplied text.
+
+set -euo pipefail
+umask 077
+set -f
+
+GATEWAY_NAME="opencode-auto-ops-gateway"
+HELPER="/usr/local/libexec/opencode-auto-ops/helper"
+APT="/usr/bin/apt"
+APT_GET="/usr/bin/apt-get"
+SUDO="/usr/bin/sudo"
+
+die() { printf '%s: denied: %s\n' "$GATEWAY_NAME" "$1" >&2; exit 126; }
+log() { command -v logger >/dev/null 2>&1 && logger -t "$GATEWAY_NAME" -- "$*" || true; }
+
+cmd="${SSH_ORIGINAL_COMMAND:-}"
+[ -n "$cmd" ] || die "empty command"
+case "$cmd" in
+  *$'\n'*|*$'\r'*) die "multiline command is not allowed" ;;
+esac
+
+read -r -a argv <<<"$cmd"
+[ "${#argv[@]}" -gt 0 ] || die "empty command"
+log "cmd=$cmd"
+
+case "${argv[0]}" in
+  apt)
+    if [ "${#argv[@]}" -eq 3 ] && [ "${argv[1]}" = "list" ] && [ "${argv[2]}" = "--upgradable" ]; then
+      exec "$APT" list --upgradable
+    fi
+    die "allowed apt command: apt list --upgradable"
+    ;;
+  apt-get)
+    if [ "${#argv[@]}" -eq 2 ] && [ "${argv[1]}" = "update" ]; then
+      exec "$SUDO" -n "$APT_GET" update
+    fi
+    if [ "${#argv[@]}" -ge 5 ] && [ "${argv[1]}" = "install" ] \
+        && [ "${argv[2]}" = "--only-upgrade" ] && [ "${argv[3]}" = "-y" ]; then
+      pkgs=("${argv[@]:4}")
+      for p in "${pkgs[@]}"; do
+        [[ "$p" =~ ^[a-z0-9][a-z0-9+.-]+$ ]] || die "invalid package name: $p"
+      done
+      exec "$SUDO" -n "$APT_GET" install --only-upgrade -y "${pkgs[@]}"
+    fi
+    die "allowed apt-get commands: apt-get update | apt-get install --only-upgrade -y <package>..."
+    ;;
+  status)
+    [ "${#argv[@]}" -eq 1 ] || die "usage: status"
+    exec "$SUDO" -n "$HELPER" status
+    ;;
+  logs)
+    [ "${#argv[@]}" -eq 2 ] || [ "${#argv[@]}" -eq 3 ] || die "usage: logs <unit> [lines]"
+    unit="${argv[1]}"; lines="${argv[2]:-100}"
+    [[ "$unit" =~ ^[A-Za-z0-9_.@-]+$ ]] || die "invalid unit name"
+    [[ "$lines" =~ ^[0-9]{1,4}$ ]] || die "invalid line count"
+    exec "$SUDO" -n "$HELPER" logs "$unit" "$lines"
+    ;;
+  dotfiles)
+    [ "${#argv[@]}" -eq 2 ] || die "usage: dotfiles check|apply"
+    case "${argv[1]}" in
+      check|apply) exec "$SUDO" -n "$HELPER" dotfiles "${argv[1]}" ;;
+      *) die "usage: dotfiles check|apply" ;;
+    esac
+    ;;
+  freecad)
+    if [ "${#argv[@]}" -eq 2 ] && [ "${argv[1]}" = "status" ]; then
+      exec "$SUDO" -n "$HELPER" freecad status
+    fi
+    if [ "${#argv[@]}" -eq 4 ] && [ "${argv[1]}" = "update" ]; then
+      version="${argv[2]}"; sha="${argv[3]}"
+      [[ "$version" =~ ^[0-9][A-Za-z0-9._-]*$ ]] || die "invalid FreeCAD version"
+      [[ "$sha" =~ ^[0-9a-f]{64}$ ]] || die "invalid sha256 (expected 64 lowercase hex)"
+      exec "$SUDO" -n "$HELPER" freecad update "$version" "$sha"
+    fi
+    die "usage: freecad status | freecad update <version> <sha256>"
+    ;;
+  freecad-ai)
+    if [ "${#argv[@]}" -eq 2 ] && [ "${argv[1]}" = "status" ]; then
+      exec "$SUDO" -n "$HELPER" freecad-ai status
+    fi
+    if [ "${#argv[@]}" -eq 3 ] && [ "${argv[1]}" = "update" ]; then
+      ref="${argv[2]}"
+      [[ "$ref" =~ ^[A-Za-z0-9._/-]+$ ]] || die "invalid ref"
+      case "$ref" in *..*|-*) die "invalid ref" ;; esac
+      exec "$SUDO" -n "$HELPER" freecad-ai update "$ref"
+    fi
+    die "usage: freecad-ai status | freecad-ai update <ref>"
+    ;;
+  *)
+    die "unknown command: ${argv[0]}"
+    ;;
+esac

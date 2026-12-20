@@ -66,7 +66,7 @@ tests/test_live_smoke.py    # WIKI_LIVE=1, hits wikibase.ronzz.org
 
 ```
 bin/opencode-mount-setup
-tools/opencode_mount_setup.py   # systemd user mount unit + Neovim init.lua block
+tools/opencode/opencode_mount_setup.py   # systemd user mount unit + Neovim init.lua block
 tests/test_opencode_mount_setup.py
 ```
 
@@ -79,16 +79,37 @@ SSH config resolves the host alias.
 
 ### Adding a tool
 
-Add `bin/<tool>`, `tools/<tool>_*`, tests, a README row, and a
-`RonzzIT:Runbook/<Tool>` page. Update `RonzzIT:Main` and the services table in
+Add `bin/<tool>`, `tools/<tool>_*` (or `tools/admin-tools/<tool>/` for admin
+tools), tests, a README row, and a `RonzzIT:Runbook/<Tool>` page. Update
+`RonzzIT:Main` and the services table in
 `~/shared-ronzz-nextcloud/docs/IT/AGENTS.md`.
+
+## opencode-auto-ops (admin-tools)
+
+```
+tools/admin-tools/opencode-auto-ops/server/opencode-auto-ops       # server CLI wrapper
+tools/admin-tools/opencode-auto-ops/server/install-server.sh       # server setup (idempotent)
+tools/admin-tools/opencode-auto-ops/server/register-workstation.sh # register tunnel + ops host keys
+tools/admin-tools/opencode-auto-ops/workstation/install-workstation.sh # single bash installer
+tools/admin-tools/opencode-auto-ops/workstation/libexec/opencode-auto-ops-gateway
+tools/admin-tools/opencode-auto-ops/workstation/libexec/opencode-auto-ops-helper
+```
+
+Remote workstation administration over a loopback reverse SSH tunnel and a
+forced-command gateway. Keep the invariants in that directory's README:
+`opencode-auto-ops` is isolated from `rongzhou`; operations either run as
+`opencode-auto-ops` or through the root helper (never `sudo -u rongzhou`);
+only the exact `apt-get update` / `apt-get install --only-upgrade -y <pkg...>`
+commands are exposed; no arbitrary shell or file transfer; the tunnel and
+loopback sshd bind `127.0.0.1` only; helper writes to `/home/rongzhou` preserve
+ownership; scripts are bash and validated with `bash -n` in CI.
 
 ## opencode-session-migrate
 
 ```
 bin/opencode-session-migrate
-tools/opencode_session_migrate.py        # export local DB → import server → verify
-tests/test_opencode_session_migrate.py   # offline, runs in CI
+tools/opencode/opencode_session_migrate.py  # export local DB → import server → verify
+tests/test_opencode_session_migrate.py      # offline, runs in CI
 ```
 
 ### Invariants

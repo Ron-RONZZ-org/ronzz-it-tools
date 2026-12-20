@@ -1,0 +1,271 @@
+#!/usr/bin/env bash
+# install-workstation.sh — install the opencode-auto-ops remote-admin side on a
+# ronzz.ORG workstation. Run as root from a ronzz-it-tools checkout.
+#
+#   sudo ./install-workstation.sh [--dry-run]
+#
+# Creates the isolated opencode-auto-ops account, a loopback-only sshd on
+# 127.0.0.1:2222, the forced-command gateway + root helper, and the reverse
+# SSH tunnel service to ronzz-linux-server-2. The personal user (rongzhou) is
+# never used to run these operations; managed files in its home are written
+# by the root helper with ownership preserved.
+
+set -euo pipefail
+
+SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
+DRY_RUN=0
+OPS_USER="opencode-auto-ops"
+TARGET_USER="rongzhou"
+SERVER_HOST="ronzz-linux-server-2"
+TUNNEL_PORT="22001"
+OPS_SSHD_PORT="2222"
+SERVER_SSH_PORT="22"
+TUNNEL_USER_ON_SERVER="opencode-auto-ops-tunnel"
+OPS_PUBKEY_FILE="$SCRIPT_DIR/../ops_key.pub"
+SERVER_HOST_KEY_FILE="$SCRIPT_DIR/../server/ssh_host_ed25519_key.pub"
+
+usage() {
+  sed -n '2,10p' "$0" | sed 's/^# \{0,1\}//'
+}
+die() { printf 'install-workstation: %s\n' "$1" >&2; exit "${2:-1}"; }
+say() { printf 'install-workstation: %s\n' "$1"; }
+run() { printf '+ %s\n' "$*"; [ "$DRY_RUN" = 1 ] || "$@"; }
+
+while [ "$#" -gt 0 ]; do
+  case "$1" in
+    --dry-run) DRY_RUN=1; shift ;;
+    --server-host) SERVER_HOST="${2:?--server-host needs a value}"; shift 2 ;;
+    --tunnel-port) TUNNEL_PORT="${2:?--tunnel-port needs a value}"; shift 2 ;;
+    --ops-sshd-port) OPS_SSHD_PORT="${2:?--ops-sshd-port needs a value}"; shift 2 ;;
+    --target-user) TARGET_USER="${2:?--target-user needs a value}"; shift 2 ;;
+    --ops-pubkey) OPS_PUBKEY_FILE="${2:?--ops-pubkey needs a value}"; shift 2 ;;
+    --server-host-key) SERVER_HOST_KEY_FILE="${2:?--server-host-key needs a value}"; shift 2 ;;
+    -h|--help) usage; exit 0 ;;
+    *) die "unknown argument: $1" ;;
+  esac
+done
+
+[ "$(id -u)" -eq 0 ] || die "must run as root (use sudo)"
+[[ "$TUNNEL_PORT" =~ ^[0-9]{1,5}$ ]] || die "invalid tunnel port: $TUNNEL_PORT"
+[[ "$OPS_SSHD_PORT" =~ ^[0-9]{1,5}$ ]] || die "invalid ops sshd port: $OPS_SSHD_PORT"
+[[ "$SERVER_SSH_PORT" =~ ^[0-9]{1,5}$ ]] || die "invalid server SSH port: $SERVER_SSH_PORT"
+[[ "$SERVER_HOST" =~ ^[A-Za-z0-9._-]+$ ]] || die "invalid server host: $SERVER_HOST"
+[ -r "$OPS_PUBKEY_FILE" ] || die "ops public key not readable: $OPS_PUBKEY_FILE"
+[ -r "$SERVER_HOST_KEY_FILE" ] || die "server host key not readable: $SERVER_HOST_KEY_FILE"
+
+if [ ! -x /usr/sbin/sshd ]; then
+  if [ "$DRY_RUN" = 1 ]; then
+    say "[dry-run] would apt-get install openssh-server"
+  else
+    run env DEBIAN_FRONTEND=noninteractive apt-get update
+    run env DEBIAN_FRONTEND=noninteractive apt-get install -y openssh-server
+  fi
+fi
+
+for c in ssh ssh-keygen sshd sudo visudo systemctl git curl awk install useradd getent ss; do
+  command -v "$c" >/dev/null 2>&1 || die "required command not found: $c"
+done
+
+read_key() { awk 'NF >= 2 && $1 !~ /^#/ {print $1 " " $2; exit}' "$1"; }
+OPS_KEY_LINE="$(read_key "$OPS_PUBKEY_FILE")"
+SERVER_KEY_LINE="$(read_key "$SERVER_HOST_KEY_FILE")"
+[ -n "$OPS_KEY_LINE" ] || die "no key in $OPS_PUBKEY_FILE"
+[ -n "$SERVER_KEY_LINE" ] || die "no key in $SERVER_HOST_KEY_FILE"
+[[ "$OPS_KEY_LINE" =~ ^(ssh-ed25519|ssh-rsa|ecdsa-sha2-nistp[0-9]+)\ .+ ]] || die "unsupported ops key type"
+[[ "$SERVER_KEY_LINE" =~ ^(ssh-ed25519|ssh-rsa|ecdsa-sha2-nistp[0-9]+)\ .+ ]] || die "unsupported server host key type"
+OPS_KEY_BLOB="${OPS_KEY_LINE#* }"
+
+OPS_USER_HOME="/home/$OPS_USER"
+STATE_DIR="/var/lib/opencode-auto-ops"
+CONFIG_DIR="/etc/opencode-auto-ops"
+LIBEXEC_DIR="/usr/local/libexec/opencode-auto-ops"
+SSHD_CONF="/etc/ssh/sshd_config_opencode_auto_ops"
+SSHD_HOSTKEY="/etc/ssh/ssh_host_opencode_auto_ops_ed25519"
+AUTH_FILE="$OPS_USER_HOME/.ssh/authorized_keys"
+TUNNEL_KEY="$OPS_USER_HOME/.ssh/tunnel_ed25519"
+
+write_file() {
+  local dest="$1" mode="$2" owner="$3" group="$4" content="$5"
+  if [ -f "$dest" ] && [ "$(cat "$dest")" = "$content" ]; then
+    say "unchanged $dest"; return 0
+  fi
+  if [ "$DRY_RUN" = 1 ]; then say "[dry-run] would write $dest"; return 0; fi
+  local tmp="${dest}.tmp.$$"
+  printf '%s\n' "$content" > "$tmp"
+  chmod "$mode" "$tmp"; chown "$owner:$group" "$tmp"
+  mv -f "$tmp" "$dest"
+  say "wrote $dest"
+}
+
+# --- account and directories ----------------------------------------------
+if id "$OPS_USER" >/dev/null 2>&1; then
+  say "account $OPS_USER exists"
+else
+  run useradd --create-home --home-dir "$OPS_USER_HOME" --shell /bin/bash --user-group --comment "opencode remote auto ops" "$OPS_USER"
+fi
+run install -d -m 0750 -o "$OPS_USER" -g "$OPS_USER" "$OPS_USER_HOME"
+run install -d -m 0700 -o "$OPS_USER" -g "$OPS_USER" "$OPS_USER_HOME/.ssh"
+run install -d -m 0755 -o root -g root "$STATE_DIR"
+run install -d -m 0700 -o root -g root "$STATE_DIR/backups" "$STATE_DIR/staging"
+run install -d -m 0755 -o root -g root "$STATE_DIR/repos"
+run install -d -m 0755 -o root -g root "$CONFIG_DIR"
+run install -d -m 0755 -o root -g root "$LIBEXEC_DIR"
+
+# --- configuration ---------------------------------------------------------
+WORKSTATION_CONF="TARGET_USER=$TARGET_USER
+DOTFILES_REPO=https://forgejo.ronzz.org/ronzz-org/ronzz-dotfiles.git
+DOTFILES_BRANCH=main
+FREECAD_AI_REPO=https://forgejo.ronzz.org/ronzz-org/freecad-ai.git
+FREECAD_APPIMAGE_TEMPLATE=https://github.com/FreeCAD/FreeCAD/releases/download/{version}/FreeCAD_{version}-Linux-x86_64-py311.AppImage"
+write_file "$CONFIG_DIR/workstation.conf" 0644 root root "$WORKSTATION_CONF"
+
+# --- gateway and root helper ----------------------------------------------
+for src in opencode-auto-ops-gateway opencode-auto-ops-helper; do
+  [ -f "$SCRIPT_DIR/libexec/$src" ] || die "missing libexec source: $SCRIPT_DIR/libexec/$src"
+  dest="$LIBEXEC_DIR/${src#opencode-auto-ops-}"
+  if [ -f "$dest" ] && cmp -s "$SCRIPT_DIR/libexec/$src" "$dest"; then
+    say "unchanged $dest"
+  else
+    run install -m 0755 -o root -g root "$SCRIPT_DIR/libexec/$src" "$dest"
+  fi
+done
+
+# --- isolated account authorized_keys --------------------------------------
+AUTH_LINE="restrict,command=\"$LIBEXEC_DIR/gateway\" $OPS_KEY_LINE opencode-auto-ops"
+if [ ! -f "$AUTH_FILE" ]; then
+  run install -m 0600 -o "$OPS_USER" -g "$OPS_USER" /dev/null "$AUTH_FILE"
+fi
+if ! grep -Fq "$OPS_KEY_BLOB" "$AUTH_FILE" 2>/dev/null; then
+  if [ "$DRY_RUN" = 1 ]; then
+    say "[dry-run] would add ops key to $AUTH_FILE"
+  else
+    printf '%s\n' "$AUTH_LINE" >> "$AUTH_FILE"
+    say "added ops key to $AUTH_FILE"
+  fi
+fi
+run chown "$OPS_USER:$OPS_USER" "$AUTH_FILE"
+run chmod 0600 "$AUTH_FILE"
+
+# --- loopback-only sshd ----------------------------------------------------
+if [ ! -f "$SSHD_HOSTKEY" ]; then
+  if [ "$DRY_RUN" = 1 ]; then
+    say "[dry-run] would generate $SSHD_HOSTKEY"
+  else
+    ssh-keygen -q -t ed25519 -N "" -C "opencode-auto-ops sshd host key" -f "$SSHD_HOSTKEY"
+    chmod 0600 "$SSHD_HOSTKEY"; chown root:root "$SSHD_HOSTKEY" "$SSHD_HOSTKEY.pub"
+  fi
+fi
+
+SSHD_CONTENT="# Managed by ronzz-it-tools tools/admin-tools/opencode-auto-ops/workstation/install-workstation.sh
+Port $OPS_SSHD_PORT
+ListenAddress 127.0.0.1
+HostKey $SSHD_HOSTKEY
+PidFile /run/opencode-auto-ops-sshd.pid
+PubkeyAuthentication yes
+PasswordAuthentication no
+KbdInteractiveAuthentication no
+PermitRootLogin no
+AllowUsers $OPS_USER
+AuthorizedKeysFile $AUTH_FILE
+AllowTcpForwarding no
+AllowAgentForwarding no
+X11Forwarding no
+PermitTTY no
+UseDNS no
+UsePAM no
+Subsystem sftp internal-sftp"
+write_file "$SSHD_CONF" 0644 root root "$SSHD_CONTENT"
+
+SSHD_UNIT="[Unit]
+Description=opencode-auto-ops loopback sshd (127.0.0.1:$OPS_SSHD_PORT)
+After=network.target
+
+[Service]
+Type=simple
+ExecStartPre=/usr/bin/install -d -m 0755 -o root -g root /run/sshd
+ExecStart=/usr/sbin/sshd -D -f $SSHD_CONF
+Restart=on-failure
+
+[Install]
+WantedBy=multi-user.target"
+write_file /etc/systemd/system/opencode-auto-ops-sshd.service 0644 root root "$SSHD_UNIT"
+
+# --- service known_hosts (server host key pin) -----------------------------
+write_file "$CONFIG_DIR/known_hosts" 0644 root root "$SERVER_HOST $SERVER_KEY_LINE"
+
+# --- tunnel key and reverse tunnel service ---------------------------------
+if [ ! -f "$TUNNEL_KEY" ]; then
+  if [ "$DRY_RUN" = 1 ]; then
+    say "[dry-run] would generate $TUNNEL_KEY"
+  else
+    runuser -u "$OPS_USER" -- ssh-keygen -q -t ed25519 -N "" -C "$OPS_USER tunnel $(hostname)" -f "$TUNNEL_KEY"
+    chmod 0600 "$TUNNEL_KEY"
+    say "generated $TUNNEL_KEY"
+  fi
+fi
+
+TUNNEL_UNIT="[Unit]
+Description=opencode-auto-ops reverse SSH tunnel to $SERVER_HOST
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+User=$OPS_USER
+Group=$OPS_USER
+ExecStart=/usr/bin/ssh -NT -i $TUNNEL_KEY -o BatchMode=yes -o IdentitiesOnly=yes -o ServerAliveInterval=30 -o ServerAliveCountMax=3 -o ExitOnForwardFailure=yes -o StrictHostKeyChecking=yes -o UserKnownHostsFile=$CONFIG_DIR/known_hosts -R 127.0.0.1:$TUNNEL_PORT:127.0.0.1:$OPS_SSHD_PORT $TUNNEL_USER_ON_SERVER@$SERVER_HOST
+Restart=always
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target"
+write_file /etc/systemd/system/opencode-auto-ops-tunnel.service 0644 root root "$TUNNEL_UNIT"
+
+# --- sudoers: only the exact apt commands and the root helper --------------
+APT_GET="$(command -v apt-get || echo /usr/bin/apt-get)"
+SUDOERS_FILE="/etc/sudoers.d/opencode-auto-ops"
+SUDOERS_CONTENT="# Managed by ronzz-it-tools tools/admin-tools/opencode-auto-ops/workstation/install-workstation.sh
+$OPS_USER ALL=(root) NOPASSWD: $APT_GET update
+$OPS_USER ALL=(root) NOPASSWD: $APT_GET install --only-upgrade -y *
+$OPS_USER ALL=(root) NOPASSWD: $LIBEXEC_DIR/helper"
+if [ "$DRY_RUN" = 1 ]; then
+  say "[dry-run] would write $SUDOERS_FILE"
+else
+  tmp_sudo="$(mktemp "$STATE_DIR/backups/sudoers.XXXXXX")"
+  printf '%s\n' "$SUDOERS_CONTENT" > "$tmp_sudo"
+  chmod 0440 "$tmp_sudo"
+  visudo -cf "$tmp_sudo" >/dev/null || { rm -f "$tmp_sudo"; die "generated sudoers file failed visudo validation"; }
+  if [ -f "$SUDOERS_FILE" ] && cmp -s "$tmp_sudo" "$SUDOERS_FILE"; then
+    rm -f "$tmp_sudo"; say "unchanged $SUDOERS_FILE"
+  else
+    chown root:root "$tmp_sudo"; mv -f "$tmp_sudo" "$SUDOERS_FILE"; say "wrote $SUDOERS_FILE"
+  fi
+fi
+
+# --- validate, enable, verify ----------------------------------------------
+if [ "$DRY_RUN" = 1 ]; then
+  say "dry run complete; no changes made"
+  exit 0
+fi
+sshd -t -f "$SSHD_CONF" || die "sshd config validation failed: $SSHD_CONF"
+systemctl daemon-reload
+systemctl enable --now opencode-auto-ops-sshd.service
+systemctl enable opencode-auto-ops-tunnel.service >/dev/null 2>&1 || true
+if ! systemctl restart opencode-auto-ops-tunnel.service; then
+  say "note: tunnel not connected yet (register this host's tunnel key on the server first)"
+fi
+ss -tlnp 2>/dev/null | grep -F "127.0.0.1:$OPS_SSHD_PORT " >/dev/null \
+  || say "warning: no listener found on 127.0.0.1:$OPS_SSHD_PORT"
+
+say "workstation setup complete"
+printf '\nOps sshd host key public (register on server as --ops-host-key):\n'
+cat "$SSHD_HOSTKEY.pub"
+printf '\nTunnel public key (register on server as --tunnel-pubkey):\n'
+cat "$TUNNEL_KEY.pub"
+cat <<EOF
+
+On the server (with ronzz-it-tools checked out), run:
+  sudo tools/admin-tools/opencode-auto-ops/server/register-workstation.sh \\
+    --host $(hostname) --port $TUNNEL_PORT \\
+    --tunnel-pubkey <path-to-tunnel_ed25519.pub> \\
+    --ops-host-key <path-to-ssh_host_opencode_auto_ops_ed25519.pub>
+EOF

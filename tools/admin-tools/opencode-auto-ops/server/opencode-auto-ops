@@ -1,0 +1,53 @@
+#!/usr/bin/env bash
+# opencode-auto-ops — run an allowlisted command on a managed workstation.
+#
+#   opencode-auto-ops --list-hosts
+#   opencode-auto-ops <host> <command> [args...]
+#
+# The workstation dials a reverse SSH tunnel to this server; this wrapper maps
+# the host name to its loopback tunnel port and connects to the isolated
+# opencode-auto-ops account (forced command on the workstation).
+
+set -euo pipefail
+
+CONFIG="${OPENCODE_AUTO_OPS_CONFIG:-/etc/opencode-auto-ops/hosts.conf}"
+KEY="${OPENCODE_AUTO_OPS_KEY:-/home/ubuntu/.ssh/opencode_auto_ops_ed25519}"
+KNOWN_HOSTS="${OPENCODE_AUTO_OPS_KNOWN_HOSTS:-/etc/opencode-auto-ops/known_hosts}"
+
+die() { printf 'opencode-auto-ops: %s\n' "$1" >&2; exit "${2:-2}"; }
+
+usage() {
+  sed -n '2,7p' "$0" | sed 's/^# \{0,1\}//'
+}
+
+case "${1:-}" in
+  -h|--help|"")
+    usage
+    exit 0
+    ;;
+  --list-hosts)
+    [ -r "$CONFIG" ] || die "host registry not found: $CONFIG"
+    awk '/^[[:space:]]*#/ || NF < 2 {next} {print $1, $2}' "$CONFIG"
+    exit 0
+    ;;
+esac
+
+host="$1"; shift
+[ "$#" -ge 1 ] || die "missing command for $host"
+[[ "$host" =~ ^[a-z0-9][a-z0-9._-]*$ ]] || die "invalid host name: $host"
+[ -r "$CONFIG" ] || die "host registry not found: $CONFIG"
+port="$(awk -v h="$host" '/^[[:space:]]*#/ || NF < 2 {next} $1 == h {print $2; exit}' "$CONFIG")"
+[ -n "$port" ] || die "unknown workstation: $host"
+[[ "$port" =~ ^[0-9]{1,5}$ ]] || die "invalid tunnel port for $host: $port"
+
+for arg in "$@"; do
+  [ -n "$arg" ] || die "empty argument"
+  [[ "$arg" =~ ^[A-Za-z0-9._/:@+=%,-]+$ ]] || die "argument contains unsupported characters: $arg"
+done
+
+cmd="$*"
+command -v logger >/dev/null 2>&1 && logger -t opencode-auto-ops -- "host=$host port=$port cmd=$cmd" || true
+
+exec ssh -o BatchMode=yes -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes \
+  -o UserKnownHostsFile="$KNOWN_HOSTS" -o ConnectTimeout=10 -o LogLevel=ERROR \
+  -i "$KEY" -p "$port" "opencode-auto-ops@127.0.0.1" "$cmd"

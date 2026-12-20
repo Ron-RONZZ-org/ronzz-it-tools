@@ -1,0 +1,177 @@
+# opencode-auto-ops
+
+Remote administration of ronzz.ORG workstations from the server-side opencode
+agent, using a reverse SSH tunnel and a forced-command gateway. No inbound port
+is opened on the workstation; the workstation dials a persistent tunnel to
+`ronzz-linux-server-2`.
+
+## Layout
+
+```
+ops_key.pub                         public key of the server->workstation ops key (private key on server)
+server/
+  install-server.sh                 server setup (tunnel account, sshd Match, registry, ops key, wrapper)
+  register-workstation.sh           add a workstation's tunnel pubkey + ops-sshd host key
+  opencode-auto-ops                 server CLI wrapper (installed to /usr/local/bin/opencode-auto-ops)
+  ssh_host_ed25519_key.pub          server host public key pinned by workstation tunnels
+workstation/
+  install-workstation.sh            single bash installer for a workstation (run as root)
+  libexec/
+    opencode-auto-ops-gateway       forced command; parses SSH_ORIGINAL_COMMAND
+    opencode-auto-ops-helper        root-only fixed procedures
+```
+
+All scripts are bash; no third-party dependencies. Nothing here stores or
+prints secret values (the server ops private key lives at
+`/home/ubuntu/.ssh/opencode_auto_ops_ed25519`, mode 0600, and the workstation
+tunnel private key lives in `/home/opencode-auto-ops/.ssh/tunnel_ed25519`, mode
+0600).
+
+## Architecture
+
+- **Workstation -> server:** `opencode-auto-ops-tunnel.service` runs
+  `ssh -NT -R 127.0.0.1:<port>:127.0.0.1:2222 opencode-auto-ops-tunnel@ronzz-linux-server-2`.
+  The server account is restricted with an sshd `Match` block and an
+  `authorized_keys` entry: `restrict,port-forwarding,permitlisten="127.0.0.1:<port>",command="/bin/false"`.
+- **Server -> workstation:** `/usr/local/bin/opencode-auto-ops <host> <command> [args...]`
+  looks up the host's loopback port in `/etc/opencode-auto-ops/hosts.conf`,
+  connects as `opencode-auto-ops@127.0.0.1` through the tunnel, and pins the
+  workstation ops-sshd host key in `/etc/opencode-auto-ops/known_hosts`.
+- **Workstation entry:** a dedicated loopback-only sshd
+  (`/etc/ssh/sshd_config_opencode_auto_ops`, `127.0.0.1:2222`) accepts only
+  `opencode-auto-ops`. Its `authorized_keys` forces
+  `/usr/local/libexec/opencode-auto-ops/gateway`. The gateway parses
+  `SSH_ORIGINAL_COMMAND` and dispatches only the allowlisted commands below.
+- **Privileges:** `opencode-auto-ops` is isolated from `rongzhou` and has no
+  general sudo. sudoers allows exactly the three apt commands and the
+  root-owned helper `/usr/local/libexec/opencode-auto-ops/helper`. The helper
+  re-validates every argument and never runs a shell on remote input. Files in
+  `/home/rongzhou` are written by the root helper with `rongzhou:rongzhou`
+  ownership preserved — no process runs as `rongzhou`.
+- **One ops key for all hosts:** the private key is on the server
+  (`ubuntu`); every workstation's `opencode-auto-ops` authorized_keys holds the
+  matching public key (`ops_key.pub`) with the forced command. Each workstation
+  has its own tunnel keypair and its own tunnel loopback port.
+
+## Allowed commands
+
+```
+apt list --upgradable
+apt-get update
+apt-get install --only-upgrade -y <package>...
+status
+logs <unit> [lines]
+dotfiles check
+dotfiles apply
+freecad status
+freecad update <version> <sha256>
+freecad-ai status
+freecad-ai update <ref>
+```
+
+- `apt-get` commands are executed directly (no `pkg` wrapper). The gateway
+  validates package-name tokens and constructs the exact argv; raw output is
+  returned. sudoers allows only `/usr/bin/apt-get update` and
+  `/usr/bin/apt-get install --only-upgrade -y *` no other apt operations.
+- `logs` is limited to an allowlist of systemd units (`opencode-auto-ops-tunnel`,
+  `opencode-auto-ops-sshd`, `apt-daily`, `apt-daily-upgrade`, `dpkg`,
+  `unattended-upgrades`, `systemd-journald`), max 500 lines.
+- `dotfiles check|apply` fetches `ronzz-dotfiles` (`main`) into a root-managed
+  clone under `/var/lib/opencode-auto-ops/repos/ronzz-dotfiles`, manages
+  `~rongzhou/.git-hooks` -> `git-hooks/` and `core.hooksPath`, and applies
+  file entries from an optional `deploy.tsv` manifest in that repo
+  (`<repo-relative-source><TAB><path-relative-to-/home/rongzhou>`; absolute
+  paths, `..`, `.ssh/`, `.gnupg/` are refused). Every changed file is backed
+  up under `/var/lib/opencode-auto-ops/backups/dotfiles-<timestamp>/`.
+- `freecad update <version> <sha256>`: refuses if FreeCAD is running for
+  `rongzhou`; downloads the AppImage from the official FreeCAD GitHub release
+  URL `FreeCAD_<version>-Linux-x86_64-py311.AppImage`, verifies SHA256, runs an
+  offscreen smoke test (`FreeCAD.Version()`), installs it to
+  `~/Applications/FreeCAD_<version>-Linux-x86_64-py311.AppImage`, and points the
+  `~/Applications/FreeCAD.AppImage` symlink at it. The old AppImage is kept.
+- `freecad-ai update <ref>`: separate verb. Fetches the ref from
+  `freecad-ai` into a staging checkout, runs
+  `tests/unit/test_deepseek_v4.py` through `uv` (aborting without touching the
+  install if tests fail), then atomically replaces
+  `~rongzhou/.local/share/freecad-ai` (backup under
+  `/var/lib/opencode-auto-ops/backups/freecad-ai-<timestamp>/`) and refreshes
+  the FreeCAD `Mod/freecad-ai` symlink.
+- No arbitrary shell, no file transfer, no service restarts, no new package
+  installation, no removals, no autoremove, no reboot.
+
+## Server setup (already applied on ronzz-linux-server-2)
+
+```bash
+sudo tools/admin-tools/opencode-auto-ops/server/install-server.sh \
+  --add-host ronzz-linux-libre=22001
+```
+
+Idempotent. Installs:
+
+- system user `opencode-auto-ops-tunnel` with its `.ssh/authorized_keys`
+- `/etc/ssh/sshd_config.d/60-opencode-auto-ops-tunnel.conf` (Match block;
+  `sshd -t` validated before reload)
+- `/etc/opencode-auto-ops/hosts.conf` (`<host> <loopback-port>`), `known_hosts`,
+  `ops_key.pub`
+- `/home/ubuntu/.ssh/opencode_auto_ops_ed25519{,.pub}` (generated once)
+- `/usr/local/bin/opencode-auto-ops`
+
+## Workstation setup (run on each workstation as root)
+
+The workstation needs a ronzz-it-tools checkout containing
+`ops_key.pub` and `server/ssh_host_ed25519_key.pub`.
+
+```bash
+sudo tools/admin-tools/opencode-auto-ops/workstation/install-workstation.sh --dry-run
+sudo tools/admin-tools/opencode-auto-ops/workstation/install-workstation.sh
+```
+
+The installer is idempotent and creates:
+
+- user `opencode-auto-ops` (home `/home/opencode-auto-ops`, isolated from
+  `rongzhou`), root-owned `/usr/local/libexec/opencode-auto-ops/{gateway,helper}`,
+  `/etc/opencode-auto-ops/workstation.conf`
+- loopback-only sshd unit `opencode-auto-ops-sshd.service` on
+  `127.0.0.1:2222` (own host key
+  `/etc/ssh/ssh_host_opencode_auto_ops_ed25519`) plus the forced-command
+  authorized_keys entry
+- reverse tunnel unit `opencode-auto-ops-tunnel.service` and a per-host tunnel
+  key at `/home/opencode-auto-ops/.ssh/tunnel_ed25519`
+- pinned server host key in `/etc/opencode-auto-ops/known_hosts`
+- `/etc/sudoers.d/opencode-auto-ops` (validated with `visudo -cf`)
+
+At the end it prints the workstation's two public keys. Register them on the
+server:
+
+```bash
+sudo tools/admin-tools/opencode-auto-ops/server/register-workstation.sh \
+  --host ronzz-linux-libre --port 22001 \
+  --tunnel-pubkey <path-to-tunnel_ed25519.pub> \
+  --ops-host-key <path-to-ssh_host_opencode_auto_ops_ed25519.pub>
+```
+
+Then verify from the server:
+
+```bash
+opencode-auto-ops --list-hosts
+opencode-auto-ops ronzz-linux-libre status
+```
+
+## Adding another workstation
+
+1. Pick the next loopback port (e.g. `22002`).
+2. `sudo server/install-server.sh --add-host <host>=22002`.
+3. Run `install-workstation.sh --tunnel-port 22002` on the host.
+4. `sudo server/register-workstation.sh --host <host> --port 22002 ...`.
+
+## Security notes
+
+- The server tunnel listener and the workstation ops sshd bind loopback only;
+  verify with `ss -tlnp`.
+- Gateway and helper are root-owned and not writable by `opencode-auto-ops`.
+- The root helper writes specific managed paths in `/home/rongzhou` and sets
+  ownership to `rongzhou`; it never executes commands as `rongzhou`.
+- All invocations are logged to journald (`opencode-auto-ops-gateway`,
+  `opencode-auto-ops-helper`, server `opencode-auto-ops`).
+- `--only-upgrade` is upgrade-only; apt rollback is not available from the
+  tool (keep old `.deb` packages / consider a Timeshift snapshot separately).
