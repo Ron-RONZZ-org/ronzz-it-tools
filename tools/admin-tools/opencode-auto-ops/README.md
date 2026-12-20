@@ -178,7 +178,10 @@ sudo tools/admin-tools/opencode-auto-ops/workstation/install-workstation.sh
 The installer is idempotent and creates:
 
 - user `opencode-auto-ops` (home `/home/opencode-auto-ops`, isolated from
-  `rongzhou`), root-owned `/usr/local/libexec/opencode-auto-ops/{gateway,helper}`,
+  `rongzhou`, password field set to `*`: `useradd`'s locked `!` marker is
+  rejected by the loopback sshd because it runs with `UsePAM no` — `*` keeps
+  password login impossible while allowing pubkey auth), root-owned
+  `/usr/local/libexec/opencode-auto-ops/{gateway,helper}`,
   `/etc/opencode-auto-ops/workstation.conf`
 - loopback-only sshd unit `opencode-auto-ops-sshd.service` on
   `127.0.0.1:2222` (own host key

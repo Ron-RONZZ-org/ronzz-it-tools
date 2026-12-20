@@ -76,7 +76,7 @@ if [ ! -x /usr/sbin/sshd ]; then
   fi
 fi
 
-for c in ssh ssh-keygen sshd sudo visudo systemctl git curl python3 awk install useradd getent ss; do
+for c in ssh ssh-keygen sshd sudo visudo systemctl git curl python3 awk install useradd usermod passwd getent ss; do
   command -v "$c" >/dev/null 2>&1 || die "required command not found: $c"
 done
 
@@ -142,6 +142,19 @@ if id "$OPS_USER" >/dev/null 2>&1; then
   say "account $OPS_USER exists"
 else
   run useradd --create-home --home-dir "$OPS_USER_HOME" --shell /bin/bash --user-group --comment "opencode remote auto ops" "$OPS_USER"
+fi
+# useradd leaves the password field locked ("!"); with UsePAM no the loopback
+# sshd rejects pubkey logins for a locked account ("account is locked"). Set an
+# unusable-password marker "*" so pubkey auth works without enabling passwords.
+if [ "$DRY_RUN" = 1 ]; then
+  say "[dry-run] would ensure $OPS_USER account is unlocked (password '*')"
+else
+  case "$(passwd -S "$OPS_USER" 2>/dev/null | awk '{print $2}')" in
+    L)
+      say "unlocking $OPS_USER for pubkey auth (password set to '*')"
+      run usermod -p '*' "$OPS_USER"
+      ;;
+  esac
 fi
 run install -d -m 0750 -o "$OPS_USER" -g "$OPS_USER" "$OPS_USER_HOME"
 run install -d -m 0700 -o "$OPS_USER" -g "$OPS_USER" "$OPS_USER_HOME/.ssh"
