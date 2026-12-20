@@ -1,0 +1,77 @@
+#!/bin/bash
+# Forced command for the GitHub Actions deploy key.
+#
+# The CI job connects as the deploy user and runs a single command; sshd
+# forces this script instead of the requested one. Everything the CI asks
+# for is checked against /etc/mcp-deploy/services.conf, so the key can only
+# deploy the images listed there — it cannot run arbitrary commands on the
+# host.
+#
+# Accepted command:  mcp-deploy <group> <tag>
+#   <group>  key in services.conf (the service set to deploy)
+#   <tag>    the image tag the CI published, e.g. sha-1a2b3c4
+#
+# Example (what the workflow runs over ssh):
+#   ssh -i deploy_key ubuntu@host "mcp-deploy svg-mcp sha-345a9dc"
+
+set -euo pipefail
+
+CONF="${MCP_DEPLOY_CONF:-/etc/mcp-deploy/services.conf}"
+DEPLOY_BIN="${MCP_DEPLOY_BIN:-/usr/local/sbin/mcp-deploy}"
+
+log() { echo "[mcp-deploy-ssh] $*"; }
+refuse() {
+	echo "[mcp-deploy-ssh] REFUSED: $*" >&2
+	exit 1
+}
+
+[ -r "$CONF" ] || refuse "allowlist not readable: $CONF"
+[ -x "$DEPLOY_BIN" ] || refuse "deploy binary not executable: $DEPLOY_BIN"
+
+read -r -a argv <<<"${SSH_ORIGINAL_COMMAND:-}"
+[ "${#argv[@]}" -eq 3 ] || refuse "expected 'mcp-deploy <group> <tag>', got '${SSH_ORIGINAL_COMMAND:-}'"
+
+case "${argv[0]}" in
+mcp-deploy)
+	;;
+mcp-deploy-freecad)
+	# freecad-mcp runs from a git checkout, not from an image.
+	sha="${argv[2]}"
+	case "$sha" in
+	[0-9a-f][0-9a-f]*) ;;
+	*) refuse "not a commit sha: $sha" ;;
+	esac
+	log "deploying freecad-ai $sha"
+	sudo -n "${FREECAD_DEPLOY_BIN:-/usr/local/sbin/mcp-deploy-freecad}" "$sha"
+	exit 0
+	;;
+*)
+	refuse "unknown command '${argv[0]}'"
+	;;
+esac
+
+group="${argv[1]}"
+tag="${argv[2]}"
+
+# The tag comes from the CI and must look like an immutable commit tag.
+case "$tag" in
+sha-[0-9a-f][0-9a-f]*)
+	;;
+*)
+	refuse "tag '$tag' is not a sha-<commit> tag"
+	;;
+esac
+
+entry="$(grep -E "^${group}\|" "$CONF" || true)"
+[ -n "$entry" ] || refuse "group '$group' is not in the allowlist"
+
+IFS='|' read -r _ repo file services <<<"$entry"
+[ -n "$repo" ] && [ -n "$file" ] && [ -n "$services" ] || refuse "malformed allowlist entry for '$group'"
+
+log "group=$group tag=$tag"
+IFS=',' read -r -a service_list <<<"$services"
+for service in "${service_list[@]}"; do
+	log "deploying $service"
+	sudo -n "$DEPLOY_BIN" "$repo:$tag" "$service" "$file"
+done
+log "done"

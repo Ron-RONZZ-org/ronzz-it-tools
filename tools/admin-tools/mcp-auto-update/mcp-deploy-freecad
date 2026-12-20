@@ -1,0 +1,85 @@
+#!/bin/bash
+# Deploy a new commit of the FreeCAD AI MCP server.
+#
+# freecad-mcp is not a container: it is a systemd unit that runs
+# /opt/opencode/home/rongzhou/repo/freecad-ai/mcp_server_http.py straight from
+# the git checkout, so "deploying" means fast-forwarding that checkout,
+# restarting the unit and checking that the MCP endpoint answers again.
+#
+# Used by the GitHub Actions deploy job of ronzz-org/freecad-ai.
+#
+# Usage: mcp-deploy-freecad <commit-sha>
+
+set -euo pipefail
+
+REPO="${FREECAD_REPO:-/opt/opencode/home/rongzhou/repo/freecad-ai}"
+UNIT="${FREECAD_UNIT:-freecad-mcp.service}"
+VENV="${FREECAD_VENV:-/opt/opencode/sw/venvs/freecad-ai}"
+BRANCH="${FREECAD_BRANCH:-main}"
+HEALTH_URL="${FREECAD_HEALTH_URL:-http://172.17.0.1:3000/mcp}"
+HEALTH_TIMEOUT="${FREECAD_HEALTH_TIMEOUT:-90}"
+
+log() { echo "[mcp-deploy-freecad] $*"; }
+fail() { echo "[mcp-deploy-freecad] ERROR: $*" >&2; exit 1; }
+
+[ "$#" -eq 1 ] || fail "usage: mcp-deploy-freecad <commit-sha>"
+TARGET="$1"
+case "$TARGET" in
+[0-9a-f][0-9a-f]*) ;;
+*) fail "not a commit sha: $TARGET" ;;
+esac
+
+[ -d "$REPO/.git" ] || fail "not a git checkout: $REPO"
+
+# A dirty checkout is somebody's work in progress — never overwrite it.
+if [ -n "$(git -C "$REPO" status --porcelain)" ]; then
+	fail "$REPO has uncommitted changes; refusing to deploy"
+fi
+
+PREVIOUS="$(git -C "$REPO" rev-parse HEAD)"
+log "current commit $PREVIOUS, deploying $TARGET"
+
+git -C "$REPO" fetch --quiet origin "$BRANCH"
+if ! git -C "$REPO" merge --ff-only "origin/$BRANCH"; then
+	fail "fast-forward to origin/$BRANCH failed (not a descendant of $PREVIOUS)"
+fi
+NEW="$(git -C "$REPO" rev-parse HEAD)"
+log "checkout is now $NEW"
+
+# The workbench ships no third-party runtime dependencies, so the dependency
+# set only changes when the lock file does. When it does, re-sync the venv
+# the unit runs from — and roll back if that fails.
+if git -C "$REPO" diff --quiet "$PREVIOUS" "$NEW" -- pyproject.toml uv.lock; then
+	log "dependencies unchanged"
+else
+	log "dependency files changed — syncing $VENV"
+	if ! VIRTUAL_ENV="$VENV" uv sync --frozen; then
+		log "uv sync failed — rolling back to $PREVIOUS"
+		git -C "$REPO" reset --hard "$PREVIOUS"
+		fail "dependency sync failed (checkout rolled back)"
+	fi
+fi
+
+log "restarting $UNIT"
+sudo systemctl restart "$UNIT"
+
+# Liveness: the unit is active and the MCP endpoint answers. Any HTTP status
+# proves the server is serving (405 for GET /mcp, 401 when a bearer token is
+# configured); a refused connection means it is still coming up.
+deadline=$((SECONDS + HEALTH_TIMEOUT))
+while [ "$SECONDS" -lt "$deadline" ]; do
+	if systemctl is-active --quiet "$UNIT"; then
+		code="$(curl -s -o /dev/null -w '%{http_code}' --max-time 5 "$HEALTH_URL" || echo 000)"
+		if [ "$code" != "000" ]; then
+			log "$UNIT is active and $HEALTH_URL answered $code"
+			log "deployed freecad-ai $NEW"
+			exit 0
+		fi
+	fi
+	sleep 3
+done
+
+log "health check timed out — rolling back to $PREVIOUS"
+git -C "$REPO" reset --hard "$PREVIOUS"
+sudo systemctl restart "$UNIT"
+fail "$UNIT did not become healthy after deploying $NEW (rolled back to $PREVIOUS)"

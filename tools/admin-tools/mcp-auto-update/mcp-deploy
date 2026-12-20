@@ -1,0 +1,128 @@
+#!/bin/bash
+# Deploy a new MCP container image on this host.
+#
+# Pulled and deployed by the GitHub Actions deploy job of each MCP repository
+# (see e.g. mediawiki-mcp-server/.github/workflows/publish-image.yml). The
+# companion `mcp-deploy-ssh` wrapper is the forced command of the CI SSH key
+# and is the only supported entry point; this script assumes it already
+# validated the request against the allowlist.
+#
+# What it does, in order:
+#   1. pulls the requested image tag and resolves it to an immutable digest;
+#   2. rewrites the compose pin to that digest (accepting both `:tag` and
+#      `@sha256:` forms — a pattern that only matches one form silently
+#      changes nothing while the job reports success);
+#   3. recreates only the affected service with the project's full compose
+#      file set;
+#   4. waits for the container to become healthy;
+#   5. rolls back to the previous pin when the new container never turns
+#      healthy.
+#
+# Usage: mcp-deploy <image-ref> <service> <compose-file> [compose-file...]
+#   <image-ref>    e.g. ghcr.io/ron-ronzz-org/svg-mcp:sha-abc1234
+#   <service>      compose service name, e.g. svg-mcp
+#   <compose-file> compose file holding the service, e.g. /opt/openwebui/docker-compose.svg.yml
+#
+# Environment:
+#   COMPOSE_PROJECT_NAME  compose project (default: openwebui)
+#   COMPOSE_DIR           directory holding the compose files (default: /opt/openwebui)
+#   DEPLOY_WAIT_TIMEOUT   seconds to wait for health (default: 180)
+
+set -euo pipefail
+
+COMPOSE_DIR="${COMPOSE_DIR:-/opt/openwebui}"
+COMPOSE_PROJECT_NAME="${COMPOSE_PROJECT_NAME:-openwebui}"
+DEPLOY_WAIT_TIMEOUT="${DEPLOY_WAIT_TIMEOUT:-180}"
+
+log() { echo "[mcp-deploy] $*"; }
+fail() { echo "[mcp-deploy] ERROR: $*" >&2; exit 1; }
+
+usage() {
+	echo "usage: mcp-deploy <image-ref> <service> <compose-file> [compose-file...]" >&2
+	exit 2
+}
+
+[ "$#" -ge 3 ] || usage
+IMAGE_REF="$1"
+SERVICE="$2"
+shift 2
+TARGET_FILES=("$@")
+
+case "$IMAGE_REF" in
+*:*@* | *@sha256:*) ;;
+*) fail "image reference must carry a tag or a digest: $IMAGE_REF" ;;
+esac
+[ -f "${TARGET_FILES[0]}" ] || fail "compose file not found: ${TARGET_FILES[0]}"
+
+# The repository part of the reference (without tag or digest) is what the
+# compose file pins, so it is also the string the pin rewrite matches on.
+IMAGE_REPO="${IMAGE_REF%%:*}"
+IMAGE_REPO="${IMAGE_REPO%%@*}"
+
+log "pulling $IMAGE_REF"
+if ! sudo docker pull "$IMAGE_REF"; then
+	fail "docker pull failed for $IMAGE_REF"
+fi
+
+DIGEST="$(sudo docker image inspect "$IMAGE_REF" --format '{{index .RepoDigests 0}}' 2>/dev/null || true)"
+[ -n "$DIGEST" ] || fail "could not resolve a repo digest for $IMAGE_REF"
+case "$DIGEST" in
+*@sha256:*) ;;
+*) fail "resolved image reference is not a digest: $DIGEST" ;;
+esac
+log "resolved digest $DIGEST"
+
+# Every compose file of the project takes part in `up`, so the project keeps
+# one consistent definition. The files that actually carry the pin are the
+# ones we rewrite.
+COMPOSE_FILES=()
+for f in "$COMPOSE_DIR"/docker-compose.yml "$COMPOSE_DIR"/docker-compose.diagrams.yml \
+	"$COMPOSE_DIR"/docker-compose.playwright.yml "$COMPOSE_DIR"/docker-compose.svg.yml; do
+	[ -f "$f" ] && COMPOSE_FILES+=(-f "$f")
+done
+[ "${#COMPOSE_FILES[@]}" -gt 0 ] || fail "no compose files found in $COMPOSE_DIR"
+
+BACKUP_DIR="$(mktemp -d /tmp/mcp-deploy-backup-XXXXXX)"
+trap 'rm -rf "$BACKUP_DIR"' EXIT
+
+REWRITTEN=()
+for f in "${TARGET_FILES[@]}"; do
+	[ -f "$f" ] || fail "compose file not found: $f"
+	cp -a "$f" "$BACKUP_DIR/$(basename "$f")"
+
+	# Match the whole reference — optional tag, optional digest — and replace
+	# it with the digest alone. Anchoring on the repository name keeps the
+	# rewrite from touching a different image that merely shares a prefix.
+	if ! grep -qE "^[[:space:]]*image:[[:space:]]*${IMAGE_REPO}([:@]|[[:space:]]|$)" "$f"; then
+		fail "no pin for $IMAGE_REPO found in $f (nothing to rewrite)"
+	fi
+	sed -i -E "s#^([[:space:]]*image:[[:space:]]*)${IMAGE_REPO}(:[^@[:space:]]+)?(@sha256:[0-9a-f]+)?[[:space:]]*\$#\1${DIGEST}#" "$f"
+
+	# A rewrite that matched nothing must fail the deploy, not pass silently.
+	if ! grep -qF "$DIGEST" "$f"; then
+		cp -a "$BACKUP_DIR/$(basename "$f")" "$f"
+		fail "pin in $f was not updated to $DIGEST (restored)"
+	fi
+	REWRITTEN+=("$f")
+done
+log "updated pin in ${REWRITTEN[*]}"
+
+cd "$COMPOSE_DIR"
+
+if ! sudo docker compose -p "$COMPOSE_PROJECT_NAME" "${COMPOSE_FILES[@]}" up -d --wait \
+	--wait-timeout "$DEPLOY_WAIT_TIMEOUT" "$SERVICE"; then
+	log "new container did not become healthy — rolling back"
+	for f in "${REWRITTEN[@]}"; do
+		cp -a "$BACKUP_DIR/$(basename "$f")" "$f"
+	done
+	if sudo docker compose -p "$COMPOSE_PROJECT_NAME" "${COMPOSE_FILES[@]}" up -d --wait \
+		--wait-timeout "$DEPLOY_WAIT_TIMEOUT" "$SERVICE"; then
+		log "rolled back to the previous image"
+	else
+		log "ROLLBACK FAILED — $SERVICE needs manual attention"
+	fi
+	fail "deployment of $SERVICE from $IMAGE_REF failed (rolled back)"
+fi
+
+log "deployed $SERVICE at $DIGEST"
+sudo docker ps --filter "name=^${SERVICE}$" --format 'mcp-deploy: {{.Names}} {{.Status}} {{.Image}}' || true
