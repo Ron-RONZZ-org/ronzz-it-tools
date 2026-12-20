@@ -50,6 +50,44 @@ class MountUnitTests(unittest.TestCase):
         unit = oms.build_mount_unit("host", "/opt/opencode", "relative/mnt", None)
         self.assertIn(f"Where={os.path.abspath('relative/mnt')}\n", unit)
 
+    def test_allow_other_default_and_opt_out(self):
+        unit = oms.build_mount_unit("host", "/opt/opencode", "/mnt/opencode", None)
+        self.assertIn("default_permissions,allow_other,fsname=opencode", unit)
+        strict = oms.build_mount_unit(
+            "host", "/opt/opencode", "/mnt/opencode", None, allow_other=False
+        )
+        self.assertNotIn("allow_other", strict)
+        self.assertIn("default_permissions,fsname=opencode", strict)
+
+
+class FuseConfTests(unittest.TestCase):
+    def test_detects_active_and_ignores_comments(self):
+        conf = Path(tempfile.mkdtemp()) / "fuse.conf"
+        conf.write_text("#user_allow_other\n", encoding="utf-8")
+        self.assertFalse(oms.fuse_allow_other_enabled(str(conf)))
+        conf.write_text("# comment\nuser_allow_other\n", encoding="utf-8")
+        self.assertTrue(oms.fuse_allow_other_enabled(str(conf)))
+
+    def test_appends_user_allow_other_when_missing(self):
+        conf = Path(tempfile.mkdtemp()) / "fuse.conf"
+        conf.write_text("", encoding="utf-8")
+        with mock.patch.object(oms.os, "geteuid", return_value=1000), mock.patch.object(
+            oms, "run_command"
+        ) as run:
+            changed = oms.ensure_fuse_allow_other(str(conf))
+        self.assertTrue(changed)
+        args = run.call_args[0][0]
+        self.assertEqual(args[:3], ["sudo", "sh", "-c"])
+        self.assertIn("user_allow_other", args[3])
+        self.assertIn(str(conf), args[3])
+
+    def test_existing_allow_other_is_noop(self):
+        conf = Path(tempfile.mkdtemp()) / "fuse.conf"
+        conf.write_text("user_allow_other\n", encoding="utf-8")
+        with mock.patch.object(oms, "run_command") as run:
+            self.assertFalse(oms.ensure_fuse_allow_other(str(conf)))
+        run.assert_not_called()
+
 
 class NvimBlockTests(unittest.TestCase):
     def setUp(self):

@@ -73,9 +73,11 @@ tests/test_opencode_mount_setup.py
 Sets up the fresh-machine `/mnt/opencode` SSHFS mount of the server
 `/opt/opencode` anchor (`mnt-opencode.mount`) and appends the Neovim
 `autoread`/`checktime` block when missing. Offers to install `sshfs` when it is
-missing (`--install-deps` installs without prompting). No credentials are read
-or stored; the default SSH identity path is used only when present, otherwise
-SSH config resolves the host alias.
+missing (`--install-deps` installs without prompting). The mount defaults to
+`allow_other` and ensures `user_allow_other` in `/etc/fuse.conf` (via sudo) so
+root and local users can traverse it; `--no-allow-other` disables this. No
+credentials are read or stored; the default SSH identity path is used only
+when present, otherwise SSH config resolves the host alias.
 
 ### Adding a tool
 

@@ -137,6 +137,7 @@ opencode-mount-setup --remote-host HOST --mountpoint /mnt/opencode
 opencode-mount-setup --identity-file ~/.ssh/opencode_ed25519
 opencode-mount-setup --nvim-init ~/.config/nvim/init.lua
 opencode-mount-setup --install-deps        # install sshfs without prompting when missing
+opencode-mount-setup --no-allow-other      # keep the mount private to the mounting user
 ```
 
 Requires `sshfs` (Debian/Ubuntu: `sudo apt install sshfs`). If `sshfs` is
@@ -144,8 +145,13 @@ missing the script offers to install it interactively (apt-get/dnf/zypper/pacman
 supported); pass `--install-deps` to install without prompting, or decline and
 install it manually. Also requires a working SSH host alias (default
 `ronzz-linux-server-2`) and a writable mountpoint; if `/mnt/opencode` does not
-exist the script creates it with `sudo`. Re-running is idempotent: the unit is
-rewritten only when its content differs and the Neovim block is inserted once.
+exist the script creates it with `sudo`. By default the mount options include
+`allow_other` so **root and all local users** can traverse the mount (needed
+for `sudo bash …` over `/mnt/opencode`); the script ensures
+`user_allow_other` is set in `/etc/fuse.conf` with `sudo`. `--no-allow-other`
+opts out. Re-running is idempotent: the unit is rewritten only when its content
+differs (the active mount is restarted when the unit changes) and the Neovim
+block is inserted once.
 
 ## Layout
 

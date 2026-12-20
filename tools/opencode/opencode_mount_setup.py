@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import argparse
 import os
+import shlex
 import shutil
 import subprocess
 import sys
@@ -21,6 +22,7 @@ DEFAULT_MOUNTPOINT = "/mnt/opencode"
 DEFAULT_IDENTITY_CANDIDATES = (
     "~/Syncthing/oci/ssh-key-2025-11-27.key",
 )
+DEFAULT_FUSE_CONF = "/etc/fuse.conf"
 
 
 class MountSetupError(Exception):
@@ -65,14 +67,17 @@ def build_mount_unit(
     remote_path: str,
     mountpoint: str,
     identity_file: str | None,
+    allow_other: bool = True,
 ) -> str:
     remote = f"{remote_host}:{remote_path}"
     identity = f"IdentityFile={identity_file}," if identity_file else ""
+    allow_other_opt = "allow_other," if allow_other else ""
     options = (
         "idmap=user,"
         f"{identity}"
         "reconnect,ServerAliveInterval=15,ServerAliveCountMax=3,"
-        "cache=yes,kernel_cache,dir_cache=yes,default_permissions,fsname=opencode"
+        "cache=yes,kernel_cache,dir_cache=yes,default_permissions,"
+        f"{allow_other_opt}fsname=opencode"
     )
     return (
         "[Unit]\n"
@@ -259,9 +264,35 @@ def ensure_mountpoint(mountpoint: str, dry_run: bool = False) -> None:
         raise MountSetupError(f"mountpoint is not writable by the current user: {path}")
 
 
-def enable_unit(unit: str, mountpoint: str, dry_run: bool = False) -> None:
+def fuse_allow_other_enabled(path: str = DEFAULT_FUSE_CONF) -> bool:
+    try:
+        text = Path(path).read_text(encoding="utf-8")
+    except OSError:
+        return False
+    return any(
+        line.strip() == "user_allow_other"
+        for line in text.splitlines()
+        if not line.lstrip().startswith("#")
+    )
+
+
+def ensure_fuse_allow_other(path: str = DEFAULT_FUSE_CONF, dry_run: bool = False) -> bool:
+    """Enable user_allow_other in fuse.conf when needed; returns True if changed."""
+    if fuse_allow_other_enabled(path):
+        return False
+    quoted = shlex.quote(path)
+    shell = f"grep -qx 'user_allow_other' {quoted} 2>/dev/null || echo user_allow_other >> {quoted}"
+    command = ["sh", "-c", shell] if os.geteuid() == 0 else ["sudo", "sh", "-c", shell]
+    run_command(command, dry_run=dry_run)
+    return True
+
+
+def enable_unit(unit: str, mountpoint: str, dry_run: bool = False,
+                restart: bool = False) -> None:
     run_command(["systemctl", "--user", "daemon-reload"], dry_run=dry_run)
     run_command(["systemctl", "--user", "enable", "--now", unit], dry_run=dry_run)
+    if restart:
+        run_command(["systemctl", "--user", "restart", unit], dry_run=dry_run)
     if dry_run:
         return
     result = subprocess.run(
@@ -318,6 +349,17 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
         help="Neovim init.lua path (default: $XDG_CONFIG_HOME/nvim/init.lua or ~/.config/nvim/init.lua)",
     )
     parser.add_argument("--skip-nvim", action="store_true", help="do not touch init.lua")
+    parser.add_argument(
+        "--no-allow-other",
+        dest="allow_other",
+        action="store_false",
+        help=(
+            "do not add allow_other to the sshfs options (default: add it so root and "
+            "all local users can traverse the mount; requires user_allow_other in "
+            "/etc/fuse.conf)"
+        ),
+    )
+    parser.set_defaults(allow_other=True)
     parser.add_argument("--no-enable", action="store_true", help="write files but do not run systemctl")
     parser.add_argument(
         "--install-deps",
@@ -345,7 +387,13 @@ def main(argv: list[str] | None = None) -> int:
         identity_file = resolve_identity_file(args.identity_file)
         unit = unit_filename(mountpoint)
         unit_path = Path(os.environ.get("XDG_CONFIG_HOME") or "~/.config").expanduser() / "systemd" / "user" / unit
-        unit_content = build_mount_unit(args.remote_host, remote_path, mountpoint, identity_file)
+        unit_content = build_mount_unit(
+            args.remote_host, remote_path, mountpoint, identity_file,
+            allow_other=args.allow_other,
+        )
+        fuse_changed = False
+        if args.allow_other:
+            fuse_changed = ensure_fuse_allow_other(dry_run=args.dry_run)
 
         ensure_mountpoint(mountpoint, dry_run=args.dry_run)
         wrote_unit = write_if_changed(unit_path, unit_content, dry_run=args.dry_run)
@@ -354,9 +402,11 @@ def main(argv: list[str] | None = None) -> int:
             init_path = Path(args.nvim_init).expanduser() if args.nvim_init else default_nvim_init()
             nvim_changed = ensure_nvim_block(init_path, mountpoint, dry_run=args.dry_run)
         if not args.no_enable:
-            enable_unit(unit, mountpoint, dry_run=args.dry_run)
+            enable_unit(unit, mountpoint, dry_run=args.dry_run, restart=wrote_unit)
 
         print(f"unit: {unit_path} ({'updated' if wrote_unit else 'already current'})")
+        if args.allow_other:
+            print(f"fuse: {DEFAULT_FUSE_CONF} ({'user_allow_other added' if fuse_changed else 'user_allow_other already present'})")
         if not args.skip_nvim:
             init_path = Path(args.nvim_init).expanduser() if args.nvim_init else default_nvim_init()
             print(f"nvim: {init_path} ({'block added' if nvim_changed else 'block already present'})")
