@@ -44,9 +44,8 @@ KEEP = 2
 DEFAULT_TOKEN_FILE = (
     "/opt/opencode/home/rongzhou/.local/share/opencode/.secrets/tea/config.yml"
 )
-FREECAD_SOURCE_TEMPLATE = (
-    "https://github.com/FreeCAD/FreeCAD/releases/download/{version}/"
-    "FreeCAD_{version}-Linux-x86_64-py311.AppImage"
+FREECAD_RELEASE_API = (
+    "https://api.github.com/repos/FreeCAD/FreeCAD/releases/tags/{version}"
 )
 FREECAD_AI_REPO = "https://forgejo.ronzz.org/ronzz-org/freecad-ai.git"
 DEFAULT_FREECAD_AI_PYTHON = "/opt/opencode/sw/venvs/freecad-ai/bin/python"
@@ -58,6 +57,49 @@ class PublishError(Exception):
 
 def now_iso() -> str:
     return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def resolve_freecad_asset(version: str) -> tuple[str, str]:
+    """Return (filename, download_url) of the x86_64 AppImage for a release.
+
+    The asset filename changed upstream (1.1.4 used
+    FreeCAD_<v>-Linux-x86_64-py311.AppImage; 26.3 uses
+    FreeCAD_<v>-Linux-x86_64.AppImage), so read the release's asset list
+    instead of hardcoding one name.
+    """
+    url = FREECAD_RELEASE_API.format(version=urllib.parse.quote(version, safe=""))
+    request = urllib.request.Request(
+        url,
+        headers={
+            "Accept": "application/vnd.github+json",
+            "User-Agent": "opencode-auto-ops-artifact-publish",
+        },
+    )
+    try:
+        with urllib.request.urlopen(request, timeout=60) as resp:
+            payload = json.loads(resp.read())
+    except urllib.error.HTTPError as exc:
+        raise PublishError(f"GitHub releases API for FreeCAD {version} failed: HTTP {exc.code}")
+    except (urllib.error.URLError, json.JSONDecodeError) as exc:
+        raise PublishError(f"GitHub releases API for FreeCAD {version} failed: {exc}")
+    assets = payload.get("assets") or []
+    matches = [
+        a for a in assets
+        if isinstance(a.get("name"), str)
+        and a["name"].startswith(f"FreeCAD_{version}-")
+        and "-Linux-x86_64" in a["name"]
+        and a["name"].endswith(".AppImage")
+        and isinstance(a.get("browser_download_url"), str)
+    ]
+    if len(matches) > 1:
+        legacy = f"FreeCAD_{version}-Linux-x86_64-py311.AppImage"
+        matches = [a for a in matches if a["name"] == legacy]
+    if len(matches) != 1:
+        names = ", ".join(str(a.get("name")) for a in assets) or "none"
+        raise PublishError(
+            f"expected one x86_64 Linux AppImage asset for FreeCAD {version}; found {names}"
+        )
+    return matches[0]["name"], matches[0]["browser_download_url"]
 
 
 def sha256_file(path: Path) -> str:
@@ -232,8 +274,7 @@ def publish_freecad(args, token: str, manifest: dict, manifest_sha: str,
         raise PublishError(f"invalid FreeCAD version: {version}")
     if not re.fullmatch(r"[0-9a-f]{64}", sha):
         raise PublishError("sha256 must be 64 lowercase hex characters")
-    filename = f"FreeCAD_{version}-Linux-x86_64-py311.AppImage"
-    source_url = FREECAD_SOURCE_TEMPLATE.format(version=version)
+    filename, source_url = resolve_freecad_asset(version)
     tag = f"freecad-{version}"
 
     artifact = temp_root / filename

@@ -148,6 +148,13 @@ python3 tools/admin-tools/opencode-auto-ops/server/artifact-publish.py freecad-a
 The repository's Nginx vhost allows release asset uploads up to `1G`
 (`client_max_body_size 1G`; was 512M — the FreeCAD AppImage is ~821 MB).
 
+For `freecad`, `artifact-publish.py` resolves the x86_64 AppImage filename and
+download URL from the GitHub release's asset list (upstream renamed it from
+`FreeCAD_<v>-Linux-x86_64-py311.AppImage` for 1.1.4 to
+`FreeCAD_<v>-Linux-x86_64.AppImage` for 26.3). The workstation smoke test
+normalizes trailing `.0` components when comparing `FreeCAD.Version()` against
+the requested version (26.3.0 reports as 26.3).
+
 ## Server setup (already applied on ronzz-linux-server-2)
 
 ```bash
