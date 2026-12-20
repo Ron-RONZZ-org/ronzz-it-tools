@@ -188,6 +188,8 @@ The installer is idempotent and creates:
   key at `/home/opencode-auto-ops/.ssh/tunnel_ed25519`
 - pinned server host key in `/etc/opencode-auto-ops/known_hosts`
 - `/etc/sudoers.d/opencode-auto-ops` (validated with `visudo -cf`)
+- `/run/sshd` before the `sshd -t -f` validation (fresh Ubuntu
+  `openssh-server` installs do not create it until the system sshd service runs)
 
 **Automatic server registration.** When the workstation's user has SSH access
 to `ronzz-linux-server-2` (the normal setup), the installer automatically:

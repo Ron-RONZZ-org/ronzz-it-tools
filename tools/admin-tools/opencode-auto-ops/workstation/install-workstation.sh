@@ -264,6 +264,9 @@ if [ "$DRY_RUN" = 1 ]; then
   say "dry run complete; no changes made"
   exit 0
 fi
+# sshd -t requires the privilege separation directory; on fresh installs the
+# system sshd service may not have started yet, so create it first.
+run install -d -m 0755 -o root -g root /run/sshd
 sshd -t -f "$SSHD_CONF" || die "sshd config validation failed: $SSHD_CONF"
 systemctl daemon-reload
 systemctl enable --now opencode-auto-ops-sshd.service
