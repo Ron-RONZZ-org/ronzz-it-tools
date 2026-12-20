@@ -29,14 +29,16 @@ refuse() {
 [ -x "$DEPLOY_BIN" ] || refuse "deploy binary not executable: $DEPLOY_BIN"
 
 read -r -a argv <<<"${SSH_ORIGINAL_COMMAND:-}"
-[ "${#argv[@]}" -eq 3 ] || refuse "expected 'mcp-deploy <group> <tag>', got '${SSH_ORIGINAL_COMMAND:-}'"
+[ "${#argv[@]}" -ge 2 ] || refuse "expected 'mcp-deploy <group> <tag>', got '${SSH_ORIGINAL_COMMAND:-}'"
 
 case "${argv[0]}" in
 mcp-deploy)
+	[ "${#argv[@]}" -eq 3 ] || refuse "expected 'mcp-deploy <group> <tag>', got '${SSH_ORIGINAL_COMMAND:-}'"
 	;;
 mcp-deploy-freecad)
 	# freecad-mcp runs from a git checkout, not from an image.
-	sha="${argv[2]}"
+	[ "${#argv[@]}" -eq 2 ] || refuse "expected 'mcp-deploy-freecad <sha>', got '${SSH_ORIGINAL_COMMAND:-}'"
+	sha="${argv[1]}"
 	case "$sha" in
 	[0-9a-f][0-9a-f]*) ;;
 	*) refuse "not a commit sha: $sha" ;;
