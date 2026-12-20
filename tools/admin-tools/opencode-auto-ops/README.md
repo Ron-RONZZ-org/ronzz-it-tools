@@ -12,6 +12,7 @@ ops_key.pub                         public key of the server->workstation ops ke
 server/
   install-server.sh                 server setup (tunnel account, sshd Match, registry, ops key, wrapper)
   register-workstation.sh           add a workstation's tunnel pubkey + ops-sshd host key
+  artifact-publish.py               download/verify once on server, publish Forgejo release asset + manifest
   opencode-auto-ops                 server CLI wrapper (installed to /usr/local/bin/opencode-auto-ops)
   ssh_host_ed25519_key.pub          server host public key pinned by workstation tunnels
 workstation/
@@ -19,6 +20,8 @@ workstation/
   libexec/
     opencode-auto-ops-gateway       forced command; parses SSH_ORIGINAL_COMMAND
     opencode-auto-ops-helper        root-only fixed procedures
+    opencode-auto-ops-manifest      approved artifact manifest reader
+    opencode-auto-ops-update-all    all-in-one update runner (apt + dotfiles + FreeCAD + freecad-ai)
 ```
 
 All scripts are bash; no third-party dependencies. Nothing here stores or
@@ -67,6 +70,7 @@ freecad status
 freecad update <version> <sha256>
 freecad-ai status
 freecad-ai update <ref>
+update-all
 ```
 
 - `apt-get` commands are executed directly (no `pkg` wrapper). The gateway
@@ -84,20 +88,65 @@ freecad-ai update <ref>
   paths, `..`, `.ssh/`, `.gnupg/` are refused). Every changed file is backed
   up under `/var/lib/opencode-auto-ops/backups/dotfiles-<timestamp>/`.
 - `freecad update <version> <sha256>`: refuses if FreeCAD is running for
-  `rongzhou`; downloads the AppImage from the official FreeCAD GitHub release
-  URL `FreeCAD_<version>-Linux-x86_64-py311.AppImage`, verifies SHA256, runs an
-  offscreen smoke test (`FreeCAD.Version()`), installs it to
+  `rongzhou`; looks up `<version>` in the approved Forgejo artifact manifest
+  (`<sha256>` must match `arch: x86_64`), downloads the AppImage from the
+  Forgejo release asset, verifies SHA256, runs the mandatory offscreen smoke
+  test (`FreeCAD.Version()`), installs it to
   `~/Applications/FreeCAD_<version>-Linux-x86_64-py311.AppImage`, and points the
   `~/Applications/FreeCAD.AppImage` symlink at it. The old AppImage is kept.
-- `freecad-ai update <ref>`: separate verb. Fetches the ref from
-  `freecad-ai` into a staging checkout, runs
-  `tests/unit/test_deepseek_v4.py` through `uv` (aborting without touching the
-  install if tests fail), then atomically replaces
-  `~rongzhou/.local/share/freecad-ai` (backup under
-  `/var/lib/opencode-auto-ops/backups/freecad-ai-<timestamp>/`) and refreshes
-  the FreeCAD `Mod/freecad-ai` symlink.
+  If the target version is already installed with the same sha256 it skips the
+  download and smoke test (reports already installed).
+- `freecad-ai update <ref>`: separate verb. Resolves `<ref>` (branch/tag/commit
+  or commit prefix) in the approved manifest, downloads the release tarball
+  from Forgejo, verifies SHA256, checks the archive's `.git` HEAD equals the
+  manifest commit, then atomically replaces `~rongzhou/.local/share/freecad-ai`
+  (backup under `/var/lib/opencode-auto-ops/backups/freecad-ai-<timestamp>/`)
+  and refreshes the FreeCAD `Mod/freecad-ai` symlink. Unit tests run once on
+  the server at publish time; workstations do not download from GitHub or the
+  freecad-ai repo. Skipped if the installed commit and working tree already
+  match.
+- `update-all`: runs every approved update in one pass with sectioned output
+  and a final summary: apt index + upgrade all upgradable installed packages,
+  `dotfiles apply`, latest approved FreeCAD artifact, latest approved
+  freecad-ai artifact. Run it as
+  `opencode-auto-ops <host> update-all` from the server.
 - No arbitrary shell, no file transfer, no service restarts, no new package
   installation, no removals, no autoremove, no reboot.
+
+## Shared artifacts (Forgejo release assets)
+
+Artifacts are downloaded and verified **once on the server** and published as
+Forgejo release assets in `ronzz-org/ronzz-it-tools`:
+
+- Manifest index: branch `artifacts`, file `manifest.json`, public raw URL
+  `https://forgejo.ronzz.org/ronzz-org/ronzz-it-tools/raw/branch/artifacts/manifest.json`
+  (workstations configure it as `ARTIFACT_MANIFEST_URL` in
+  `/etc/opencode-auto-ops/workstation.conf`).
+- FreeCAD AppImage release tag `freecad-<version>`, assets
+  `FreeCAD_<version>-Linux-x86_64-py311.AppImage` + `manifest.json`.
+- freecad-ai release tag `freecad-ai-<shortsha>`, assets
+  `freecad-ai-<shortsha>.tar.gz` (clone including `.git`) + `manifest.json`.
+- Retention: **latest + 1 previous** release per kind; publisher deletes older
+  releases and tags. Workstations fail clearly if a version/ref was pruned.
+- Server-side verification: FreeCAD AppImage downloaded from the official
+  GitHub release URL and SHA256-verified; freecad-ai clone checked out at the
+  ref and `tests/unit/test_deepseek_v4.py` run once on the server (publish
+  aborts on failure). Workstation still performs the mandatory FreeCAD offscreen
+  smoke test; apt continues to fetch from upstream mirrors per workstation (no
+  apt caching).
+
+Publish from the server (token read from the tea config, never printed):
+
+```bash
+cd /opt/opencode/home/rongzhou/repo/ronzz-it-tools
+python3 tools/admin-tools/opencode-auto-ops/server/artifact-publish.py list
+python3 tools/admin-tools/opencode-auto-ops/server/artifact-publish.py \
+  freecad 1.1.4 f6dc6ba676e5ac96a565ebc8d657232f94c6158e85b4352141bd1a46f6b43434
+python3 tools/admin-tools/opencode-auto-ops/server/artifact-publish.py freecad-ai main
+```
+
+The repository's Nginx vhost allows release asset uploads up to `1G`
+(`client_max_body_size 1G`; was 512M — the FreeCAD AppImage is ~821 MB).
 
 ## Server setup (already applied on ronzz-linux-server-2)
 

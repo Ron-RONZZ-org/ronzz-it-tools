@@ -1,0 +1,99 @@
+#!/usr/bin/env bash
+# opencode-auto-ops manifest reader — parse the approved artifact manifest.
+# Called by the root helper (stdout: tab-separated fields; errors on stderr).
+
+set -euo pipefail
+
+die() { printf 'opencode-auto-ops-manifest: %s\n' "$1" >&2; exit 2; }
+
+cmd="${1:-}"
+shift || true
+
+case "$cmd" in
+  lookup-freecad)
+    [ "$#" -eq 4 ] || die "usage: lookup-freecad <manifest> <version> <sha256> <arch>"
+    python3 - "$1" "$2" "$3" "$4" <<'PY'
+import json, sys
+path, version, sha, arch = sys.argv[1:]
+try:
+    data = json.load(open(path))
+except Exception as exc:
+    sys.exit(f"invalid artifact manifest: {exc}")
+for entry in data.get("artifacts", {}).get("freecad", []):
+    if str(entry.get("version")) != version:
+        continue
+    if entry.get("arch") != arch:
+        sys.exit(f"freecad {version} is for {entry.get('arch')}, this host is {arch}")
+    if entry.get("sha256") != sha:
+        sys.exit(f"freecad {version} manifest sha256 is {entry.get('sha256')}, got {sha}")
+    for key in ("asset_url", "filename", "sha256"):
+        if not entry.get(key):
+            sys.exit(f"freecad {version} manifest entry missing {key}")
+    print("\t".join([entry["asset_url"], entry["filename"], entry["sha256"]]))
+    sys.exit(0)
+sys.exit(f"freecad {version} is not in the approved manifest (publish it on the server first)")
+PY
+    ;;
+  latest-freecad)
+    [ "$#" -eq 1 ] || die "usage: latest-freecad <manifest>"
+    python3 - "$1" <<'PY'
+import json, sys
+try:
+    data = json.load(open(sys.argv[1]))
+except Exception as exc:
+    sys.exit(f"invalid artifact manifest: {exc}")
+entries = data.get("artifacts", {}).get("freecad", [])
+if entries:
+    e = entries[0]
+    print("\t".join([str(e.get("version", "")), str(e.get("sha256", ""))]))
+PY
+    ;;
+  lookup-freecad-ai)
+    [ "$#" -eq 2 ] || die "usage: lookup-freecad-ai <manifest> <ref>"
+    python3 - "$1" "$2" <<'PY'
+import json, sys
+path, ref = sys.argv[1:]
+try:
+    data = json.load(open(path))
+except Exception as exc:
+    sys.exit(f"invalid artifact manifest: {exc}")
+entries = data.get("artifacts", {}).get("freecad-ai", [])
+match = None
+for entry in entries:
+    if entry.get("ref") == ref:
+        match = entry
+        break
+if match is None:
+    for entry in entries:
+        commit = str(entry.get("commit", ""))
+        if commit == ref or (len(ref) >= 7 and commit.startswith(ref)):
+            match = entry
+            break
+if match is None:
+    sys.exit(f"freecad-ai ref '{ref}' is not in the approved manifest (publish it on the server first)")
+for key in ("asset_url", "filename", "sha256", "commit"):
+    if not match.get(key):
+        sys.exit(f"freecad-ai manifest entry missing {key}")
+print("\t".join([match["asset_url"], match["filename"], match["sha256"],
+                 match["commit"], str(match.get("ref", ref))]))
+PY
+    ;;
+  latest-freecad-ai)
+    [ "$#" -eq 1 ] || die "usage: latest-freecad-ai <manifest>"
+    python3 - "$1" <<'PY'
+import json, sys
+try:
+    data = json.load(open(sys.argv[1]))
+except Exception as exc:
+    sys.exit(f"invalid artifact manifest: {exc}")
+entries = data.get("artifacts", {}).get("freecad-ai", [])
+if entries:
+    e = entries[0]
+    print("\t".join([str(e.get("ref", "")), str(e.get("commit", "")),
+                     str(e.get("short", ""))]))
+PY
+    ;;
+  *)
+    die "unknown manifest command: ${cmd:-<empty>}"
+    ;;
+esac

@@ -51,6 +51,10 @@ case "${argv[0]}" in
     [ "${#argv[@]}" -eq 1 ] || die "usage: status"
     exec "$SUDO" -n "$HELPER" status
     ;;
+  update-all)
+    [ "${#argv[@]}" -eq 1 ] || die "usage: update-all"
+    exec "$SUDO" -n "$HELPER" update-all
+    ;;
   logs)
     [ "${#argv[@]}" -eq 2 ] || [ "${#argv[@]}" -eq 3 ] || die "usage: logs <unit> [lines]"
     unit="${argv[1]}"; lines="${argv[2]:-100}"

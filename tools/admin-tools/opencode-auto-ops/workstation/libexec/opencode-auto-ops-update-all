@@ -1,0 +1,121 @@
+#!/usr/bin/env bash
+# opencode-auto-ops update-all — run every approved workstation update in one
+# pass with sectioned output and a final summary.
+#
+# Stages: apt (index + upgradable packages), dotfiles apply, FreeCAD (latest
+# approved manifest artifact), freecad-ai (latest approved manifest artifact).
+# Run as root via the helper; arguments are not accepted.
+
+set -euo pipefail
+umask 077
+
+HELPER="/usr/local/libexec/opencode-auto-ops/helper"
+APT="/usr/bin/apt"
+APT_GET="/usr/bin/apt-get"
+
+say() { printf '%s\n' "$*"; }
+log() {
+  if command -v logger >/dev/null 2>&1; then
+    logger -t "opencode-auto-ops-update-all" -- "$*" || true
+  fi
+}
+
+[ "$(id -u)" -eq 0 ] || { say "update-all: must run as root" >&2; exit 1; }
+
+TMP="$(mktemp -d /tmp/opencode-auto-ops-update-all.XXXXXX)"
+cleanup() { rm -rf "$TMP"; }
+trap cleanup EXIT
+
+OVERALL=0
+SUMMARY=()
+
+run_stage() {
+  local name="$1"; shift
+  local logfile="$TMP/$name.log"
+  local start elapsed rc=0
+  say "===== $name ====="
+  start="$(date +%s)"
+  if "$@" >"$logfile" 2>&1; then
+    rc=0
+  else
+    rc=$?
+  fi
+  cat "$logfile"
+  elapsed=$(( $(date +%s) - start ))
+  if [ "$rc" -eq 0 ]; then
+    SUMMARY+=("$name: OK (${elapsed}s)")
+    say "----- $name: OK (${elapsed}s) -----"
+  else
+    SUMMARY+=("$name: FAILED rc=$rc (${elapsed}s)")
+    say "----- $name: FAILED rc=$rc (${elapsed}s) -----"
+    OVERALL=1
+  fi
+}
+
+stage_apt() {
+  local pkg line
+  local -a pkgs=()
+  local -a lines=()
+  say "apt: refreshing package index"
+  env DEBIAN_FRONTEND=noninteractive "$APT_GET" update || return $?
+  say "apt: listing upgradable packages"
+  mapfile -t lines < <(LC_ALL=C "$APT" list --upgradable 2>/dev/null || true)
+  printf '%s\n' "${lines[@]}"
+  for line in "${lines[@]}"; do
+    [[ "$line" == */* ]] || continue
+    pkg="${line%%/*}"
+    pkg="${pkg%% *}"
+    [[ "$pkg" =~ ^[a-z0-9][a-z0-9+.-]+$ ]] || continue
+    pkgs+=("$pkg")
+  done
+  if [ "${#pkgs[@]}" -eq 0 ]; then
+    say "apt: no upgradable packages"
+    return 0
+  fi
+  say "apt: upgrading ${#pkgs[@]} package(s): ${pkgs[*]}"
+  env DEBIAN_FRONTEND=noninteractive "$APT_GET" install --only-upgrade -y "${pkgs[@]}" || return $?
+}
+
+stage_dotfiles() {
+  "$HELPER" dotfiles apply || return $?
+}
+
+stage_freecad() {
+  local info version sha
+  info="$("$HELPER" latest-freecad)" || return $?
+  if [ -z "$info" ]; then
+    say "freecad: no approved FreeCAD artifact in manifest; skipping"
+    return 0
+  fi
+  IFS=$'\t' read -r version sha <<<"$info"
+  say "freecad: latest approved version is $version ($sha)"
+  "$HELPER" freecad update "$version" "$sha" || return $?
+}
+
+stage_freecad_ai() {
+  local info ref commit short
+  info="$("$HELPER" latest-freecad-ai)" || return $?
+  if [ -z "$info" ]; then
+    say "freecad-ai: no approved freecad-ai artifact in manifest; skipping"
+    return 0
+  fi
+  IFS=$'\t' read -r ref commit short <<<"$info"
+  say "freecad-ai: latest approved artifact is $ref @ ${short:-$commit}"
+  "$HELPER" freecad-ai update "$commit" || return $?
+}
+
+log "update-all start"
+say "opencode-auto-ops update-all starting at $(date -u +%FT%TZ)"
+
+run_stage apt stage_apt
+run_stage dotfiles stage_dotfiles
+run_stage freecad stage_freecad
+run_stage freecad-ai stage_freecad_ai
+
+say "===== summary ====="
+for item in "${SUMMARY[@]}"; do
+  say "$item"
+done
+say "opencode-auto-ops update-all finished at $(date -u +%FT%TZ) overall=$([ "$OVERALL" -eq 0 ] && echo OK || echo FAILED)"
+log "update-all finish status=$OVERALL"
+exit "$OVERALL"

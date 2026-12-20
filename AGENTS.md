@@ -90,9 +90,12 @@ tools), tests, a README row, and a `RonzzIT:Runbook/<Tool>` page. Update
 tools/admin-tools/opencode-auto-ops/server/opencode-auto-ops       # server CLI wrapper
 tools/admin-tools/opencode-auto-ops/server/install-server.sh       # server setup (idempotent)
 tools/admin-tools/opencode-auto-ops/server/register-workstation.sh # register tunnel + ops host keys
+tools/admin-tools/opencode-auto-ops/server/artifact-publish.py     # publish approved FreeCAD/freecad-ai release assets
 tools/admin-tools/opencode-auto-ops/workstation/install-workstation.sh # single bash installer
 tools/admin-tools/opencode-auto-ops/workstation/libexec/opencode-auto-ops-gateway
 tools/admin-tools/opencode-auto-ops/workstation/libexec/opencode-auto-ops-helper
+tools/admin-tools/opencode-auto-ops/workstation/libexec/opencode-auto-ops-manifest
+tools/admin-tools/opencode-auto-ops/workstation/libexec/opencode-auto-ops-update-all
 ```
 
 Remote workstation administration over a loopback reverse SSH tunnel and a
@@ -103,6 +106,11 @@ only the exact `apt-get update` / `apt-get install --only-upgrade -y <pkg...>`
 commands are exposed; no arbitrary shell or file transfer; the tunnel and
 loopback sshd bind `127.0.0.1` only; helper writes to `/home/rongzhou` preserve
 ownership; scripts are bash and validated with `bash -n` in CI.
+`freecad`/`freecad-ai` updates consume the approved Forgejo release-asset
+manifest on the `artifacts` branch of this repo (latest + 1 previous; no
+upstream fetch per workstation; FreeCAD smoke test remains mandatory; apt
+fetches upstream per workstation), and `update-all` runs apt + dotfiles +
+FreeCAD + freecad-ai in one pass.
 
 ## opencode-session-migrate
 

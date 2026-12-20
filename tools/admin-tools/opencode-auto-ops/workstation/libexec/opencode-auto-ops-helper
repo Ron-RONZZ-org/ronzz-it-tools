@@ -9,6 +9,7 @@ umask 077
 HELPER_NAME="opencode-auto-ops-helper"
 CONF="/etc/opencode-auto-ops/workstation.conf"
 STATE_DIR="/var/lib/opencode-auto-ops"
+MANIFEST_TOOL="/usr/local/libexec/opencode-auto-ops/manifest"
 
 die() { printf '%s: %s\n' "$HELPER_NAME" "$1" >&2; exit "${2:-1}"; }
 say() { printf '%s\n' "$*"; }
@@ -30,8 +31,7 @@ trap cleanup_staging EXIT
 TARGET_USER="rongzhou"
 DOTFILES_REPO="https://forgejo.ronzz.org/ronzz-org/ronzz-dotfiles.git"
 DOTFILES_BRANCH="main"
-FREECAD_AI_REPO="https://forgejo.ronzz.org/ronzz-org/freecad-ai.git"
-FREECAD_APPIMAGE_TEMPLATE="https://github.com/FreeCAD/FreeCAD/releases/download/{version}/FreeCAD_{version}-Linux-x86_64-py311.AppImage"
+ARTIFACT_MANIFEST_URL="https://forgejo.ronzz.org/ronzz-org/ronzz-it-tools/raw/branch/artifacts/manifest.json"
 
 if [ -f "$CONF" ]; then
   [ "$(stat -c '%u' "$CONF")" = "0" ] || die "config $CONF is not root-owned"
@@ -60,6 +60,14 @@ ensure_state() {
 }
 
 stamp() { date -u +%Y%m%dT%H%M%SZ; }
+
+fetch_artifact_manifest() {
+  local dest="$1"
+  command -v python3 >/dev/null 2>&1 || die "python3 is required for artifact manifest parsing"
+  curl --fail --location --silent --show-error --retry 3 --connect-timeout 20 --max-time 60 \
+    -o "$dest" "$ARTIFACT_MANIFEST_URL" \
+    || die "artifact manifest download failed: $ARTIFACT_MANIFEST_URL"
+}
 
 cmd_status() {
   load_target
@@ -275,20 +283,37 @@ freecad_update() {
   fi
   ensure_state
   local apps="$TARGET_HOME/Applications"
-  local filename="FreeCAD_${version}-Linux-x86_64-py311.AppImage"
-  local target="$apps/$filename"
-  local url="${FREECAD_APPIMAGE_TEMPLATE//\{version\}/$version}"
   local staging; staging="$(mktemp -d "$STATE_DIR/staging/freecad.XXXXXX")"
   STAGING_DIR="$staging"
-  local dl="$staging/FreeCAD.AppImage"
-  say "freecad: downloading $url"
+  fetch_artifact_manifest "$staging/manifest.json"
+  local meta
+  if ! meta="$("$MANIFEST_TOOL" lookup-freecad "$staging/manifest.json" "$version" "$sha" "$(uname -m)")"; then
+    die "freecad artifact $version is not usable from the approved manifest"
+  fi
+  local url filename expected_sha
+  IFS=$'\t' read -r url filename expected_sha <<<"$meta"
+  [ "$expected_sha" = "$sha" ] || die "manifest sha256 mismatch for $version"
+  local target="$apps/$filename"
+  if [ -f "$target" ] && [ "$(sha256sum "$target" | awk '{print $1}')" = "$sha" ]; then
+    say "freecad: $filename already installed (sha256 verified)"
+    if [ -L "$apps/FreeCAD.AppImage" ] && [ "$(readlink "$apps/FreeCAD.AppImage")" = "$filename" ]; then
+      say "freecad: active symlink already points to $filename"
+    else
+      ln -sfn "$filename" "$apps/FreeCAD.AppImage"
+      chown -h "$TARGET_UID:$TARGET_GID" "$apps/FreeCAD.AppImage"
+      say "freecad: active symlink -> $filename"
+    fi
+    return 0
+  fi
+  local dl="$staging/$filename"
+  say "freecad: downloading approved artifact $url"
   curl --fail --location --silent --show-error --retry 3 --connect-timeout 20 --max-time 1200 -o "$dl" "$url" \
     || die "download failed: $url"
   local actual; actual="$(sha256sum "$dl" | awk '{print $1}')"
   [ "$actual" = "$sha" ] || die "sha256 mismatch: expected $sha got $actual"
   chmod 0755 "$dl"
 
-  say "freecad: smoke testing $version offscreen"
+  say "freecad: smoke testing $version offscreen (mandatory)"
   install -d -m 0700 "$staging/home"
   local out="$staging/smoke.out"
   if ! timeout 240 env HOME="$staging/home" QT_QPA_PLATFORM=offscreen APPIMAGE_EXTRACT_AND_RUN=1 \
@@ -303,14 +328,10 @@ freecad_update() {
   fi
 
   install -d -m 0755 -o "$TARGET_UID" -g "$TARGET_GID" "$apps"
-  if [ -f "$target" ] && [ "$(sha256sum "$target" | awk '{print $1}')" = "$sha" ]; then
-    say "freecad: $filename already installed"
-  else
-    local tmp; tmp="$apps/.$filename.oao-tmp.$$"
-    install -m 0755 -o "$TARGET_UID" -g "$TARGET_GID" "$dl" "$tmp"
-    mv -f "$tmp" "$target"
-    say "freecad: installed $filename"
-  fi
+  local tmp; tmp="$apps/.$filename.oao-tmp.$$"
+  install -m 0755 -o "$TARGET_UID" -g "$TARGET_GID" "$dl" "$tmp"
+  mv -f "$tmp" "$target"
+  say "freecad: installed $filename"
   local old_link="none"
   [ -L "$apps/FreeCAD.AppImage" ] && old_link="$(readlink "$apps/FreeCAD.AppImage")"
   if [ -e "$apps/FreeCAD.AppImage" ] && [ ! -L "$apps/FreeCAD.AppImage" ]; then
@@ -344,42 +365,38 @@ freecad_ai_update() {
     die "FreeCAD is running for $TARGET_USER; refusing update"
   fi
   ensure_state
-  local mirror="$STATE_DIR/repos/freecad-ai.git"
-  export GIT_TERMINAL_PROMPT=0
-  if [ ! -d "$mirror" ]; then
-    git clone --quiet --mirror "$FREECAD_AI_REPO" "$mirror" || die "failed to clone $FREECAD_AI_REPO"
-  else
-    git -C "$mirror" remote update --quiet --prune || die "failed to update mirror"
-  fi
-  local commit=""
-  for candidate in "refs/heads/$ref" "refs/tags/$ref" "$ref"; do
-    commit="$(git -C "$mirror" rev-parse --verify --quiet "${candidate}^{commit}" 2>/dev/null || true)"
-    [ -n "$commit" ] && break
-  done
-  [ -n "$commit" ] || die "ref not found in $FREECAD_AI_REPO: $ref"
-
-  local staging; staging="$(mktemp -d "$STATE_DIR/staging/freecad-ai.XXXXXX")"
-  STAGING_DIR="$staging"
-  local newdir="$staging/freecad-ai"
-  git clone --quiet --no-hardlinks "$mirror" "$newdir" || die "staging clone failed"
-  git -C "$newdir" checkout --quiet --detach "$commit" || die "checkout of $commit failed"
-
-  local uv="/home/$TARGET_USER/.local/bin/uv"
-  [ -x "$uv" ] || uv="$(command -v uv || true)"
-  [ -n "$uv" ] || die "uv not found; refusing to install untested workbench"
-  local testfile="$newdir/tests/unit/test_deepseek_v4.py"
-  [ -f "$testfile" ] || die "unit test file missing in $ref: tests/unit/test_deepseek_v4.py"
-  say "freecad-ai: running unit tests for $ref ($commit)"
-  install -d -m 0700 "$staging/home" "$staging/uv-cache"
-  if ! timeout 300 env HOME="$staging/home" UV_CACHE_DIR="$staging/uv-cache" \
-      "$uv" run --project "$newdir" --with pytest pytest -q "$testfile" >"$staging/test.out" 2>&1; then
-    tail -n 40 "$staging/test.out" >&2 || true
-    die "unit tests failed for $ref; existing workbench left untouched"
-  fi
-  tail -n 3 "$staging/test.out" | sed 's/^/freecad-ai: /'
-
   local parent="$TARGET_HOME/.local/share"
   local target="$parent/freecad-ai"
+  local staging; staging="$(mktemp -d "$STATE_DIR/staging/freecad-ai.XXXXXX")"
+  STAGING_DIR="$staging"
+  fetch_artifact_manifest "$staging/manifest.json"
+  local meta
+  if ! meta="$("$MANIFEST_TOOL" lookup-freecad-ai "$staging/manifest.json" "$ref")"; then
+    die "freecad-ai artifact for ref '$ref' is not usable from the approved manifest"
+  fi
+  local url filename sha commit matched_ref
+  IFS=$'\t' read -r url filename sha commit matched_ref <<<"$meta"
+  if [ -f "$staging/manifest.json" ] && [ -d "$target/.git" ] \
+      && [ "$(git -c safe.directory="$target" -C "$target" rev-parse HEAD 2>/dev/null || true)" = "$commit" ] \
+      && [ -z "$(git -c safe.directory="$target" -C "$target" status --porcelain 2>/dev/null || true)" ]; then
+    say "freecad-ai: already at $commit ($matched_ref); sha256 $sha"
+    return 0
+  fi
+  local dl="$staging/$(basename "$filename")"
+  say "freecad-ai: downloading approved artifact $url"
+  curl --fail --location --silent --show-error --retry 3 --connect-timeout 20 --max-time 600 -o "$dl" "$url" \
+    || die "download failed: $url"
+  local actual; actual="$(sha256sum "$dl" | awk '{print $1}')"
+  [ "$actual" = "$sha" ] || die "sha256 mismatch: expected $sha got $actual"
+  say "freecad-ai: extracting $filename"
+  tar -xzf "$dl" -C "$staging" || die "extract failed: $filename"
+  local newdir="$staging/freecad-ai"
+  [ -d "$newdir" ] || die "unexpected archive layout: freecad-ai/ missing"
+  [ -d "$newdir/.git" ] || die "freecad-ai archive is missing .git metadata"
+  local newhead
+  newhead="$(git -c safe.directory="$newdir" -C "$newdir" rev-parse HEAD 2>/dev/null || true)"
+  [ "$newhead" = "$commit" ] || die "archive commit mismatch: expected $commit got ${newhead:-unknown}"
+
   install -d -m 0755 -o "$TARGET_UID" -g "$TARGET_GID" "$parent"
   local ts; ts="$(stamp)"
   local backup="$STATE_DIR/backups/freecad-ai-$ts"
@@ -401,7 +418,24 @@ freecad_ai_update() {
     ln -sfn "$target" "$mod/freecad-ai"
     chown -h "$TARGET_UID:$TARGET_GID" "$mod/freecad-ai"
   fi
-  say "freecad-ai: updated $old_head -> $(git -c safe.directory="$target" -C "$target" rev-parse --short HEAD) (ref $ref)"
+  say "freecad-ai: updated $old_head -> $commit ($matched_ref), sha256 $sha"
+}
+
+# --- latest artifact info (internal; used by update-all) --------------------
+latest_freecad() {
+  ensure_state
+  local staging; staging="$(mktemp -d "$STATE_DIR/staging/latest-freecad.XXXXXX")"
+  STAGING_DIR="$staging"
+  fetch_artifact_manifest "$staging/manifest.json"
+  "$MANIFEST_TOOL" latest-freecad "$staging/manifest.json"
+}
+
+latest_freecad_ai() {
+  ensure_state
+  local staging; staging="$(mktemp -d "$STATE_DIR/staging/latest-freecad-ai.XXXXXX")"
+  STAGING_DIR="$staging"
+  fetch_artifact_manifest "$staging/manifest.json"
+  "$MANIFEST_TOOL" latest-freecad-ai "$staging/manifest.json"
 }
 
 # --- dispatch --------------------------------------------------------------
@@ -415,5 +449,8 @@ case "$cmd" in
     case "$1" in check) dotfiles_check ;; apply) dotfiles_apply ;; *) die "usage: dotfiles check|apply" ;; esac ;;
   freecad) cmd_freecad "$@" ;;
   freecad-ai) cmd_freecad_ai "$@" ;;
+  latest-freecad) [ "$#" -eq 0 ] || die "usage: latest-freecad"; latest_freecad ;;
+  latest-freecad-ai) [ "$#" -eq 0 ] || die "usage: latest-freecad-ai"; latest_freecad_ai ;;
+  update-all) [ "$#" -eq 0 ] || die "usage: update-all"; exec /usr/local/libexec/opencode-auto-ops/update-all ;;
   *) die "unknown command: ${cmd:-<empty>}" ;;
 esac

@@ -76,7 +76,7 @@ if [ ! -x /usr/sbin/sshd ]; then
   fi
 fi
 
-for c in ssh ssh-keygen sshd sudo visudo systemctl git curl awk install useradd getent ss; do
+for c in ssh ssh-keygen sshd sudo visudo systemctl git curl python3 awk install useradd getent ss; do
   command -v "$c" >/dev/null 2>&1 || die "required command not found: $c"
 done
 
@@ -129,12 +129,11 @@ run install -d -m 0755 -o root -g root "$LIBEXEC_DIR"
 WORKSTATION_CONF="TARGET_USER=$TARGET_USER
 DOTFILES_REPO=https://forgejo.ronzz.org/ronzz-org/ronzz-dotfiles.git
 DOTFILES_BRANCH=main
-FREECAD_AI_REPO=https://forgejo.ronzz.org/ronzz-org/freecad-ai.git
-FREECAD_APPIMAGE_TEMPLATE=https://github.com/FreeCAD/FreeCAD/releases/download/{version}/FreeCAD_{version}-Linux-x86_64-py311.AppImage"
+ARTIFACT_MANIFEST_URL=https://forgejo.ronzz.org/ronzz-org/ronzz-it-tools/raw/branch/artifacts/manifest.json"
 write_file "$CONFIG_DIR/workstation.conf" 0644 root root "$WORKSTATION_CONF"
 
 # --- gateway and root helper ----------------------------------------------
-for src in opencode-auto-ops-gateway opencode-auto-ops-helper; do
+for src in opencode-auto-ops-gateway opencode-auto-ops-helper opencode-auto-ops-update-all opencode-auto-ops-manifest; do
   [ -f "$SCRIPT_DIR/libexec/$src" ] || die "missing libexec source: $SCRIPT_DIR/libexec/$src"
   dest="$LIBEXEC_DIR/${src#opencode-auto-ops-}"
   if [ -f "$dest" ] && cmp -s "$SCRIPT_DIR/libexec/$src" "$dest"; then

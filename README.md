@@ -21,7 +21,9 @@ auto-registers the host and its public keys on the server over the existing
 workstation SSH access (manual fallback with `--skip-server-register`). See
 `tools/admin-tools/opencode-auto-ops/README.md` for the allowed commands
 (apt pass-through, `status`, `logs`, `dotfiles check|apply`, `freecad`,
-`freecad-ai`) and setup/registration steps.
+`freecad-ai`, `update-all`), the shared Forgejo release-asset manifest
+(`artifacts` branch; latest + previous retention; `artifact-publish.py` on the
+server), and setup/registration steps.
 
 ## wikitext-view / wview
 
