@@ -140,8 +140,19 @@ The installer is idempotent and creates:
 - pinned server host key in `/etc/opencode-auto-ops/known_hosts`
 - `/etc/sudoers.d/opencode-auto-ops` (validated with `visudo -cf`)
 
-At the end it prints the workstation's two public keys. Register them on the
-server:
+**Automatic server registration.** When the workstation's user has SSH access
+to `ronzz-linux-server-2` (the normal setup), the installer automatically:
+copies the two public keys to the server, runs
+`install-server.sh --add-host <host>=<port>` (idempotent), runs
+`register-workstation.sh`, restarts the tunnel, and verifies
+`opencode-auto-ops <host> status` from the server. It runs the SSH transport as
+`${SUDO_USER:-rongzhou}` (or `--ssh-user`) so the existing workstation SSH
+config and key are used. Options: `--host NAME`, `--ssh-user USER`,
+`--server-repo /path/on/server/ronzz-it-tools` (default
+`/opt/opencode/home/rongzhou/repo/ronzz-it-tools`), `--skip-server-register`.
+
+If SSH access is unavailable or registration is skipped, it prints the two
+public keys and the manual server command; the manual fallback is:
 
 ```bash
 sudo tools/admin-tools/opencode-auto-ops/server/register-workstation.sh \
@@ -160,9 +171,9 @@ opencode-auto-ops ronzz-linux-libre status
 ## Adding another workstation
 
 1. Pick the next loopback port (e.g. `22002`).
-2. `sudo server/install-server.sh --add-host <host>=22002`.
-3. Run `install-workstation.sh --tunnel-port 22002` on the host.
-4. `sudo server/register-workstation.sh --host <host> --port 22002 ...`.
+2. Run on the host as root: `install-workstation.sh --tunnel-port 22002`
+   (it registers the host and keys on the server automatically over SSH; pass
+   `--skip-server-register` for a manual fallback).
 
 ## Security notes
 

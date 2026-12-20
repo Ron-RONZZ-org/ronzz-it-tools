@@ -16,7 +16,9 @@ Administrative tooling under `tools/admin-tools/opencode-auto-ops/` for
 configuring ronzz.ORG workstations from the server. The server wrapper
 `/usr/local/bin/opencode-auto-ops <host> <command>` reaches each workstation
 through its loopback reverse SSH tunnel; the workstation side is a single bash
-installer plus a forced-command gateway and root helper. See
+installer plus a forced-command gateway and root helper. The installer
+auto-registers the host and its public keys on the server over the existing
+workstation SSH access (manual fallback with `--skip-server-register`). See
 `tools/admin-tools/opencode-auto-ops/README.md` for the allowed commands
 (apt pass-through, `status`, `logs`, `dotfiles check|apply`, `freecad`,
 `freecad-ai`) and setup/registration steps.

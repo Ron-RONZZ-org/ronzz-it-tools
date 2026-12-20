@@ -6,7 +6,9 @@
 #
 # Creates the isolated opencode-auto-ops account, a loopback-only sshd on
 # 127.0.0.1:2222, the forced-command gateway + root helper, and the reverse
-# SSH tunnel service to ronzz-linux-server-2. The personal user (rongzhou) is
+# SSH tunnel service to ronzz-linux-server-2. When SSH access to the server
+# exists (the normal case), it also registers this host's tunnel and ops-sshd
+# public keys on the server automatically. The personal user (rongzhou) is
 # never used to run these operations; managed files in its home are written
 # by the root helper with ownership preserved.
 
@@ -16,6 +18,7 @@ SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 DRY_RUN=0
 OPS_USER="opencode-auto-ops"
 TARGET_USER="rongzhou"
+HOST_NAME="$(hostname)"
 SERVER_HOST="ronzz-linux-server-2"
 TUNNEL_PORT="22001"
 OPS_SSHD_PORT="2222"
@@ -23,9 +26,13 @@ SERVER_SSH_PORT="22"
 TUNNEL_USER_ON_SERVER="opencode-auto-ops-tunnel"
 OPS_PUBKEY_FILE="$SCRIPT_DIR/../ops_key.pub"
 SERVER_HOST_KEY_FILE="$SCRIPT_DIR/../server/ssh_host_ed25519_key.pub"
+SERVER_REPO="/opt/opencode/home/rongzhou/repo/ronzz-it-tools"
+SSH_USER="${SUDO_USER:-$TARGET_USER}"
+[ "$SSH_USER" != "root" ] || SSH_USER="$TARGET_USER"
+SKIP_SERVER_REGISTER=0
 
 usage() {
-  sed -n '2,10p' "$0" | sed 's/^# \{0,1\}//'
+  sed -n '2,12p' "$0" | sed 's/^# \{0,1\}//'
 }
 die() { printf 'install-workstation: %s\n' "$1" >&2; exit "${2:-1}"; }
 say() { printf 'install-workstation: %s\n' "$1"; }
@@ -38,6 +45,10 @@ while [ "$#" -gt 0 ]; do
     --tunnel-port) TUNNEL_PORT="${2:?--tunnel-port needs a value}"; shift 2 ;;
     --ops-sshd-port) OPS_SSHD_PORT="${2:?--ops-sshd-port needs a value}"; shift 2 ;;
     --target-user) TARGET_USER="${2:?--target-user needs a value}"; shift 2 ;;
+    --host) HOST_NAME="${2:?--host needs a value}"; shift 2 ;;
+    --ssh-user) SSH_USER="${2:?--ssh-user needs a value}"; shift 2 ;;
+    --server-repo) SERVER_REPO="${2:?--server-repo needs a value}"; shift 2 ;;
+    --skip-server-register) SKIP_SERVER_REGISTER=1; shift ;;
     --ops-pubkey) OPS_PUBKEY_FILE="${2:?--ops-pubkey needs a value}"; shift 2 ;;
     --server-host-key) SERVER_HOST_KEY_FILE="${2:?--server-host-key needs a value}"; shift 2 ;;
     -h|--help) usage; exit 0 ;;
@@ -46,6 +57,9 @@ while [ "$#" -gt 0 ]; do
 done
 
 [ "$(id -u)" -eq 0 ] || die "must run as root (use sudo)"
+[[ "$HOST_NAME" =~ ^[a-z0-9][a-z0-9._-]*$ ]] || die "invalid host name: $HOST_NAME"
+[[ "$SSH_USER" =~ ^[a-z_][a-z0-9_-]*$ ]] || die "invalid ssh user: $SSH_USER"
+[[ "$SERVER_REPO" =~ ^[A-Za-z0-9._/@+-]+$ ]] || die "invalid server repo path: $SERVER_REPO"
 [[ "$TUNNEL_PORT" =~ ^[0-9]{1,5}$ ]] || die "invalid tunnel port: $TUNNEL_PORT"
 [[ "$OPS_SSHD_PORT" =~ ^[0-9]{1,5}$ ]] || die "invalid ops sshd port: $OPS_SSHD_PORT"
 [[ "$SERVER_SSH_PORT" =~ ^[0-9]{1,5}$ ]] || die "invalid server SSH port: $SERVER_SSH_PORT"
@@ -243,6 +257,11 @@ fi
 
 # --- validate, enable, verify ----------------------------------------------
 if [ "$DRY_RUN" = 1 ]; then
+  if [ "$SKIP_SERVER_REGISTER" = 1 ]; then
+    say "[dry-run] would skip server registration"
+  else
+    say "[dry-run] would auto-register $HOST_NAME:$TUNNEL_PORT on $SERVER_HOST as $SSH_USER (repo $SERVER_REPO)"
+  fi
   say "dry run complete; no changes made"
   exit 0
 fi
@@ -256,16 +275,73 @@ fi
 ss -tlnp 2>/dev/null | grep -F "127.0.0.1:$OPS_SSHD_PORT " >/dev/null \
   || say "warning: no listener found on 127.0.0.1:$OPS_SSHD_PORT"
 
-say "workstation setup complete"
-printf '\nOps sshd host key public (register on server as --ops-host-key):\n'
-cat "$SSHD_HOSTKEY.pub"
-printf '\nTunnel public key (register on server as --tunnel-pubkey):\n'
-cat "$TUNNEL_KEY.pub"
-cat <<EOF
+# --- auto-register on the server (uses the existing workstation -> server SSH) ---
+manual_register_help() {
+  cat <<EOF
+Ops sshd host key public:
+$(cat "$SSHD_HOSTKEY.pub")
+Tunnel public key:
+$(cat "$TUNNEL_KEY.pub")
 
 On the server (with ronzz-it-tools checked out), run:
-  sudo tools/admin-tools/opencode-auto-ops/server/register-workstation.sh \\
-    --host $(hostname) --port $TUNNEL_PORT \\
+  sudo $SERVER_REPO/tools/admin-tools/opencode-auto-ops/server/register-workstation.sh \\
+    --host $HOST_NAME --port $TUNNEL_PORT \\
     --tunnel-pubkey <path-to-tunnel_ed25519.pub> \\
     --ops-host-key <path-to-ssh_host_opencode_auto_ops_ed25519.pub>
 EOF
+}
+
+if [ "$SKIP_SERVER_REGISTER" = 1 ]; then
+  say "skipping server registration (--skip-server-register)"
+  manual_register_help
+elif [ "$DRY_RUN" = 1 ]; then
+  say "[dry-run] would auto-register $HOST_NAME:$TUNNEL_PORT on $SERVER_HOST as $SSH_USER (repo $SERVER_REPO)"
+  manual_register_help
+else
+  SSH_USER_HOME="$(getent passwd "$SSH_USER" | cut -d: -f6)"
+  [ -n "$SSH_USER_HOME" ] && [ -d "$SSH_USER_HOME" ] || die "SSH user home not found: $SSH_USER"
+  command -v runuser >/dev/null 2>&1 || die "runuser not found; use --skip-server-register for manual setup"
+  ssh_as_user() {
+    runuser -u "$SSH_USER" -- env HOME="$SSH_USER_HOME" ssh \
+      -o BatchMode=yes -o ConnectTimeout=10 "$SERVER_HOST" "$@"
+  }
+  say "auto-registering $HOST_NAME (port $TUNNEL_PORT) on $SERVER_HOST as $SSH_USER"
+  if ! ssh_as_user true >/dev/null 2>&1; then
+    say "ERROR: cannot SSH to $SERVER_HOST as $SSH_USER" >&2
+    manual_register_help >&2
+    exit 1
+  fi
+  remote_script_dir="$SERVER_REPO/tools/admin-tools/opencode-auto-ops/server"
+  if ! ssh_as_user "test -x '$remote_script_dir/install-server.sh' -a -x '$remote_script_dir/register-workstation.sh'"; then
+    say "ERROR: server scripts not found at $remote_script_dir on $SERVER_HOST" >&2
+    manual_register_help >&2
+    exit 1
+  fi
+  remote_tmp="/tmp/opencode-auto-ops-register-$HOST_NAME-$$"
+  ssh_as_user "umask 077 && mkdir -p '$remote_tmp'"
+  ssh_as_user "cat > '$remote_tmp/tunnel.pub'" < "$TUNNEL_KEY.pub"
+  ssh_as_user "cat > '$remote_tmp/ops-host.pub'" < "$SSHD_HOSTKEY.pub"
+  cleanup_remote_tmp() { ssh_as_user "rm -rf '$remote_tmp'" >/dev/null 2>&1 || true; }
+  if ! ssh_as_user "sudo -n '$remote_script_dir/install-server.sh' --add-host '$HOST_NAME=$TUNNEL_PORT'"; then
+    cleanup_remote_tmp
+    die "server install-server.sh --add-host failed"
+  fi
+  if ! ssh_as_user "sudo -n '$remote_script_dir/register-workstation.sh' --host '$HOST_NAME' --port '$TUNNEL_PORT' --tunnel-pubkey '$remote_tmp/tunnel.pub' --ops-host-key '$remote_tmp/ops-host.pub'"; then
+    cleanup_remote_tmp
+    die "server register-workstation.sh failed"
+  fi
+  cleanup_remote_tmp
+  systemctl restart opencode-auto-ops-tunnel.service
+  for attempt in 1 2 3 4 5; do
+    sleep 2
+    if ssh_as_user "timeout 15 opencode-auto-ops '$HOST_NAME' status" >/dev/null 2>&1; then
+      say "registered and verified: opencode-auto-ops $HOST_NAME status succeeds"
+      break
+    fi
+    if [ "$attempt" = 5 ]; then
+      say "warning: registration succeeded, but the status probe did not succeed yet; inspect opencode-auto-ops-tunnel.service and run 'opencode-auto-ops $HOST_NAME status' on the server"
+    fi
+  done
+fi
+
+say "workstation setup complete"
