@@ -153,7 +153,11 @@ opts out. Re-running is idempotent: the unit is rewritten only when its content
 differs, the Neovim block is inserted once, and the **live** mount options
 (`findmnt -o OPTIONS`) are checked against the expected `allow_other` setting —
 a stale mount is restarted even when the unit file is already current. The
-final output reports `active: allow_other=yes|no`.
+final output reports `active: allow_other=yes|no`. A restart is refused with a
+clear message if the script's current directory is inside the mountpoint
+(leave the mount first, e.g. `cd ~`), and a failed systemd restart includes the
+<code>systemctl --user status</code> / <code>journalctl --user -u</code> commands
+to diagnose processes still using the mount.
 
 ## Layout
 

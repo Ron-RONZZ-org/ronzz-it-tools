@@ -79,7 +79,9 @@ root and local users can traverse it; `--no-allow-other` disables this. After
 enabling the unit it checks the live mount options via `findmnt` and restarts
 the unit if `allow_other` differs from the requested setting (even when the
 unit file was already current), failing loudly if the restart does not take
-effect. No credentials are read or stored; the default SSH identity path is
+effect. Restart is refused while the script's cwd is inside the mountpoint, and
+a failed `systemctl --user restart` includes the unit status/journal commands
+to find processes still using the mount. No credentials are read or stored; the default SSH identity path is
 used only when present, otherwise SSH config resolves the host alias.
 
 ### Adding a tool

@@ -68,6 +68,8 @@ class ActiveMountOptionsTests(unittest.TestCase):
 
     def test_restarts_when_live_options_are_stale(self):
         with mock.patch.object(
+            oms, "cwd_inside_mount", return_value=False
+        ), mock.patch.object(
             oms, "active_mount_options",
             side_effect=["rw,default_permissions", "rw,default_permissions,allow_other"],
         ), mock.patch.object(oms, "run_command") as run:
@@ -87,6 +89,8 @@ class ActiveMountOptionsTests(unittest.TestCase):
 
     def test_restarts_for_no_allow_other_when_present(self):
         with mock.patch.object(
+            oms, "cwd_inside_mount", return_value=False
+        ), mock.patch.object(
             oms, "active_mount_options",
             side_effect=["rw,default_permissions,allow_other", "rw,default_permissions"],
         ), mock.patch.object(oms, "run_command") as run:
@@ -98,12 +102,54 @@ class ActiveMountOptionsTests(unittest.TestCase):
 
     def test_raises_if_option_still_missing_after_restart(self):
         with mock.patch.object(
+            oms, "cwd_inside_mount", return_value=False
+        ), mock.patch.object(
             oms, "active_mount_options", return_value="rw,default_permissions"
         ), mock.patch.object(oms, "run_command") as run:
             with self.assertRaises(oms.MountSetupError) as ctx:
                 oms.ensure_active_mount_options("mnt-opencode.mount", "/mnt/opencode", True)
         self.assertIn("active mount options", str(ctx.exception))
+        self.assertIn("observed: rw,default_permissions", str(ctx.exception))
         run.assert_called_once()
+
+    def test_cwd_inside_mount(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            mount = Path(temp_dir) / "mnt" / "opencode"
+            child = mount / "home" / "user"
+            child.mkdir(parents=True)
+            outside = Path(temp_dir) / "home"
+            outside.mkdir()
+            with mock.patch.object(oms.os, "getcwd", return_value=str(child)):
+                self.assertTrue(oms.cwd_inside_mount(str(mount)))
+            with mock.patch.object(oms.os, "getcwd", return_value=str(mount)):
+                self.assertTrue(oms.cwd_inside_mount(str(mount)))
+            with mock.patch.object(oms.os, "getcwd", return_value=str(outside)):
+                self.assertFalse(oms.cwd_inside_mount(str(mount)))
+
+    def test_restart_refuses_cwd_inside_mount(self):
+        with mock.patch.object(
+            oms, "cwd_inside_mount", return_value=True
+        ), mock.patch.object(oms, "run_command") as run:
+            with self.assertRaises(oms.MountSetupError) as ctx:
+                oms.restart_unit("mnt-opencode.mount", "/mnt/opencode")
+        self.assertIn("inside /mnt/opencode", str(ctx.exception))
+        run.assert_not_called()
+
+    def test_restart_failure_includes_diagnostics(self):
+        with mock.patch.object(
+            oms, "cwd_inside_mount", return_value=False
+        ), mock.patch.object(
+            oms, "run_command",
+            side_effect=oms.MountSetupError(
+                "command failed (1): systemctl --user restart mnt-opencode.mount\nJob failed."
+            ),
+        ):
+            with self.assertRaises(oms.MountSetupError) as ctx:
+                oms.restart_unit("mnt-opencode.mount", "/mnt/opencode")
+        message = str(ctx.exception)
+        self.assertIn("leave /mnt/opencode", message)
+        self.assertIn("systemctl --user status mnt-opencode.mount --no-pager", message)
+        self.assertIn("journalctl --user -u mnt-opencode.mount -n 30 --no-pager", message)
 
 
 class FuseConfTests(unittest.TestCase):

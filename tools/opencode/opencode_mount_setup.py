@@ -302,6 +302,33 @@ def mount_option_enabled(options: str, option: str) -> bool:
     return option in {part.strip() for part in options.split(",") if part.strip()}
 
 
+def cwd_inside_mount(mountpoint: str) -> bool:
+    """Return True when the current working directory is inside mountpoint."""
+    mount = Path(os.path.realpath(mountpoint))
+    cwd = Path(os.path.realpath(os.getcwd()))
+    return cwd == mount or mount in cwd.parents
+
+
+def restart_unit(unit: str, mountpoint: str, dry_run: bool = False) -> None:
+    """Restart a mount unit with actionable diagnostics on failure."""
+    if not dry_run and cwd_inside_mount(mountpoint):
+        raise MountSetupError(
+            f"cannot restart {unit}: current directory {os.getcwd()} is inside {mountpoint}; "
+            f"leave the mount first (e.g. cd ~), close any shells/editors with files under "
+            f"{mountpoint}, and rerun"
+        )
+    try:
+        run_command(["systemctl", "--user", "restart", unit], dry_run=dry_run)
+    except MountSetupError as exc:
+        raise MountSetupError(
+            f"{exc}\n"
+            f"the mount could not be restarted (likely still in use); leave {mountpoint} "
+            f"(cd outside it and close shells/editors using files under it), then rerun. "
+            f"inspect: systemctl --user status {unit} --no-pager; "
+            f"journalctl --user -u {unit} -n 30 --no-pager"
+        ) from exc
+
+
 def ensure_active_mount_options(unit: str, mountpoint: str, allow_other: bool,
                                 dry_run: bool = False) -> bool:
     """Make the live mount options match the allow_other setting.
@@ -315,15 +342,17 @@ def ensure_active_mount_options(unit: str, mountpoint: str, allow_other: bool,
     current = mount_option_enabled(options, "allow_other")
     if current == allow_other:
         return False
-    run_command(["systemctl", "--user", "restart", unit], dry_run=dry_run)
+    restart_unit(unit, mountpoint, dry_run=dry_run)
     if dry_run:
         return True
     options = active_mount_options(mountpoint)
     if options is None or mount_option_enabled(options, "allow_other") != allow_other:
         expected = "allow_other" if allow_other else "no allow_other"
+        observed = options if options is not None else "<not mounted>"
         raise MountSetupError(
             f"active mount options for {mountpoint} do not match expected ({expected}); "
-            f"inspect: systemctl --user status {unit} and journalctl --user -u {unit}"
+            f"observed: {observed}; inspect: systemctl --user status {unit} --no-pager and "
+            f"journalctl --user -u {unit} -n 30 --no-pager"
         )
     return True
 
@@ -333,7 +362,7 @@ def enable_unit(unit: str, mountpoint: str, dry_run: bool = False,
     run_command(["systemctl", "--user", "daemon-reload"], dry_run=dry_run)
     run_command(["systemctl", "--user", "enable", "--now", unit], dry_run=dry_run)
     if restart:
-        run_command(["systemctl", "--user", "restart", unit], dry_run=dry_run)
+        restart_unit(unit, mountpoint, dry_run=dry_run)
     if dry_run:
         return
     result = subprocess.run(
