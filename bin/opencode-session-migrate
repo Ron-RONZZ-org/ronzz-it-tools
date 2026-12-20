@@ -7,11 +7,11 @@
 #   opencode-session-migrate --replace SESSION_ID
 #   opencode-session-migrate --directory /home/rongzhou/kodo/repo SESSION_ID
 #
-# See tools/opencode_session_migrate.py --help for all options. No credentials
+# See tools/opencode/opencode_session_migrate.py --help for all options. No credentials
 # are read or printed.
 
 set -euo pipefail
 
 SELF="$(realpath "${BASH_SOURCE[0]}")"
 ROOT_DIR="$(cd "$(dirname "$SELF")/.." && pwd)"
-exec python3 "$ROOT_DIR/tools/opencode_session_migrate.py" "$@"
+exec python3 "$ROOT_DIR/tools/opencode/opencode_session_migrate.py" "$@"

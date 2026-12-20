@@ -10,7 +10,7 @@ import unittest
 from pathlib import Path
 from typing import Optional
 
-TOOLS = Path(__file__).resolve().parents[1] / "tools"
+TOOLS = Path(__file__).resolve().parents[1] / "tools" / "opencode"
 sys.path.insert(0, str(TOOLS))
 
 import opencode_session_migrate as osm  # noqa: E402

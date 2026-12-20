@@ -10,4 +10,4 @@ set -euo pipefail
 
 SELF="$(realpath "${BASH_SOURCE[0]}")"
 ROOT_DIR="$(cd "$(dirname "$SELF")/.." && pwd)"
-exec python3 "$ROOT_DIR/tools/opencode_mount_setup.py" "$@"
+exec python3 "$ROOT_DIR/tools/opencode/opencode_mount_setup.py" "$@"

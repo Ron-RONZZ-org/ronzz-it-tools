@@ -9,7 +9,7 @@ from pathlib import Path
 from unittest import mock
 
 REPO = Path(__file__).resolve().parents[1]
-sys.path.insert(0, str(REPO / "tools"))
+sys.path.insert(0, str(REPO / "tools" / "opencode"))
 
 import opencode_mount_setup as oms  # noqa: E402
 
@@ -196,7 +196,7 @@ class MountpointTests(unittest.TestCase):
 class CliTests(unittest.TestCase):
     def test_help(self):
         result = subprocess.run(
-            [sys.executable, str(REPO / "tools" / "opencode_mount_setup.py"), "--help"],
+            [sys.executable, str(REPO / "tools" / "opencode" / "opencode_mount_setup.py"), "--help"],
             text=True,
             capture_output=True,
         )
@@ -207,7 +207,7 @@ class CliTests(unittest.TestCase):
         result = subprocess.run(
             [
                 sys.executable,
-                str(REPO / "tools" / "opencode_mount_setup.py"),
+                str(REPO / "tools" / "opencode" / "opencode_mount_setup.py"),
                 "--remote-path",
                 "relative",
                 "--dry-run",
