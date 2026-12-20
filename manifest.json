@@ -1,7 +1,20 @@
 {
-  "_sha": "69f712f86c68bcb1f51d322663cdbeaa83197a02",
   "artifacts": {
-    "freecad": [],
+    "freecad": [
+      {
+        "arch": "x86_64",
+        "asset_url": "https://forgejo.ronzz.org/ronzz-org/ronzz-it-tools/releases/download/freecad-1.1.4/FreeCAD_1.1.4-Linux-x86_64-py311.AppImage",
+        "filename": "FreeCAD_1.1.4-Linux-x86_64-py311.AppImage",
+        "kind": "freecad",
+        "published": "2026-12-20T10:27:02Z",
+        "sha256": "f6dc6ba676e5ac96a565ebc8d657232f94c6158e85b4352141bd1a46f6b43434",
+        "size": 820812280,
+        "source_url": "https://github.com/FreeCAD/FreeCAD/releases/download/1.1.4/FreeCAD_1.1.4-Linux-x86_64-py311.AppImage",
+        "tag": "freecad-1.1.4",
+        "verification": "sha256-verified-on-server; offscreen-smoke-test-on-workstation",
+        "version": "1.1.4"
+      }
+    ],
     "freecad-ai": [
       {
         "asset_url": "https://forgejo.ronzz.org/ronzz-org/ronzz-it-tools/releases/download/freecad-ai-95995c316aee/freecad-ai-95995c316aee.tar.gz",
@@ -20,5 +33,5 @@
     ]
   },
   "schema": 1,
-  "updated": "2026-12-20T10:24:50Z"
+  "updated": "2026-12-20T10:27:02Z"
 }
