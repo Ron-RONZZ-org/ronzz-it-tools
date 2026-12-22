@@ -246,13 +246,24 @@ write_file /etc/systemd/system/opencode-auto-ops-sshd.service 0644 root root "$S
 write_file "$CONFIG_DIR/known_hosts" 0644 root root "$SERVER_HOST $SERVER_KEY_LINE"
 
 # --- tunnel key and reverse tunnel service ---------------------------------
-if [ ! -f "$TUNNEL_KEY" ]; then
+# The key comment names this host; a keypair copied from another host is
+# regenerated so two workstations can never share an authorized_keys blob
+# (sshd honours only the first matching line and refuses the other host's port).
+TUNNEL_KEY_COMMENT="$OPS_USER tunnel $HOST_NAME"
+tunnel_key_ok=0
+if [ -f "$TUNNEL_KEY" ] && [ -f "$TUNNEL_KEY.pub" ]; then
+  have_comment="$(awk 'NF >= 2 && $1 !~ /^#/ {c=""; for (i=3; i<=NF; i++) c = c (i>3 ? " " : "") $i; print c; exit}' "$TUNNEL_KEY.pub")"
+  [ "$have_comment" = "$TUNNEL_KEY_COMMENT" ] && tunnel_key_ok=1
+fi
+if [ "$tunnel_key_ok" != 1 ]; then
   if [ "$DRY_RUN" = 1 ]; then
-    say "[dry-run] would generate $TUNNEL_KEY"
+    say "[dry-run] would generate $TUNNEL_KEY ($TUNNEL_KEY_COMMENT)"
   else
-    runuser -u "$OPS_USER" -- ssh-keygen -q -t ed25519 -N "" -C "$OPS_USER tunnel $(hostname)" -f "$TUNNEL_KEY"
+    rm -f "$TUNNEL_KEY" "$TUNNEL_KEY.pub"
+    runuser -u "$OPS_USER" -- ssh-keygen -q -t ed25519 -N "" -C "$TUNNEL_KEY_COMMENT" -f "$TUNNEL_KEY"
     chmod 0600 "$TUNNEL_KEY"
-    say "generated $TUNNEL_KEY"
+    chown "$OPS_USER:$OPS_USER" "$TUNNEL_KEY" "$TUNNEL_KEY.pub"
+    say "generated $TUNNEL_KEY ($TUNNEL_KEY_COMMENT)"
   fi
 fi
 
@@ -264,13 +275,17 @@ TUNNEL_UNIT="[Unit]
 Description=opencode-auto-ops reverse SSH tunnel to $SERVER_HOST ($TUNNEL_SSH_HOST)
 After=network-online.target
 Wants=network-online.target
+StartLimitIntervalSec=600
+StartLimitBurst=20
 
 [Service]
 User=$OPS_USER
 Group=$OPS_USER
-ExecStart=/usr/bin/ssh -NT -i $TUNNEL_KEY $TUNNEL_SSH_OPTIONS -o BatchMode=yes -o IdentitiesOnly=yes -o ServerAliveInterval=30 -o ServerAliveCountMax=3 -o ExitOnForwardFailure=yes -o StrictHostKeyChecking=yes -o UserKnownHostsFile=$CONFIG_DIR/known_hosts -R 127.0.0.1:$TUNNEL_PORT:127.0.0.1:$OPS_SSHD_PORT $TUNNEL_USER_ON_SERVER@$SERVER_HOST
+ExecStart=/usr/bin/ssh -NT -i $TUNNEL_KEY $TUNNEL_SSH_OPTIONS -o BatchMode=yes -o IdentitiesOnly=yes -o ConnectTimeout=15 -o TCPKeepAlive=yes -o ServerAliveInterval=15 -o ServerAliveCountMax=3 -o ExitOnForwardFailure=yes -o StrictHostKeyChecking=yes -o UserKnownHostsFile=$CONFIG_DIR/known_hosts -R 127.0.0.1:$TUNNEL_PORT:127.0.0.1:$OPS_SSHD_PORT $TUNNEL_USER_ON_SERVER@$SERVER_HOST
 Restart=always
 RestartSec=5
+RestartSteps=4
+RestartMaxDelaySec=30
 
 [Install]
 WantedBy=multi-user.target"
@@ -314,9 +329,9 @@ sshd -t -f "$SSHD_CONF" || die "sshd config validation failed: $SSHD_CONF"
 systemctl daemon-reload
 systemctl enable --now opencode-auto-ops-sshd.service
 systemctl enable opencode-auto-ops-tunnel.service >/dev/null 2>&1 || true
-if ! systemctl restart opencode-auto-ops-tunnel.service; then
-  say "note: tunnel not connected yet (register this host's tunnel key on the server first)"
-fi
+# The tunnel is restarted only after the server registration below succeeds:
+# restarting before the key is on the server makes sshd refuse it and systemd
+# spin on "Permission denied" every few seconds.
 ss -tlnp 2>/dev/null | grep -F "127.0.0.1:$OPS_SSHD_PORT " >/dev/null \
   || say "warning: no listener found on 127.0.0.1:$OPS_SSHD_PORT"
 
@@ -339,6 +354,7 @@ EOF
 if [ "$SKIP_SERVER_REGISTER" = 1 ]; then
   say "skipping server registration (--skip-server-register)"
   manual_register_help
+  say "tunnel not restarted; after registering the key on the server run: systemctl restart opencode-auto-ops-tunnel.service"
 elif [ "$DRY_RUN" = 1 ]; then
   say "[dry-run] would auto-register $HOST_NAME:$TUNNEL_PORT on $SERVER_HOST as $SSH_USER (repo $SERVER_REPO)"
   manual_register_help

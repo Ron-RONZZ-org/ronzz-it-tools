@@ -128,7 +128,11 @@ Match User $TUNNEL_USER
     AllowAgentForwarding no
     X11Forwarding no
     PermitTTY no
-    ForceCommand /bin/false"
+    ForceCommand /bin/false
+    # Reap dead tunnel sessions quickly (45 s) so a stale session cannot hold
+    # the loopback listen port and block the workstation's reconnect.
+    ClientAliveInterval 15
+    ClientAliveCountMax 3"
 if [ -f "$SSHD_DROPIN" ] && [ "$(cat "$SSHD_DROPIN")" = "$SSHD_CONTENT" ]; then
   say "unchanged $SSHD_DROPIN"
 else
@@ -152,6 +156,15 @@ else
 fi
 if [ "$DRY_RUN" != 1 ] && command -v systemctl >/dev/null 2>&1; then
   systemctl reload ssh 2>/dev/null || systemctl reload sshd 2>/dev/null || true
+fi
+if [ "$DRY_RUN" != 1 ]; then
+  alive="$(sshd -T -C user="$TUNNEL_USER",host=localhost,addr=127.0.0.1 2>/dev/null \
+    | awk '$1=="clientaliveinterval"{i=$2} $1=="clientalivecountmax"{c=$2} END{print i"/"c}')"
+  if [ "$alive" = "15/3" ]; then
+    say "tunnel session keepalive effective: ClientAliveInterval 15, ClientAliveCountMax 3"
+  else
+    say "warning: sshd reports ClientAliveInterval/CountMax $alive for $TUNNEL_USER (expected 15/3)"
+  fi
 fi
 
 # --- server ops key (server -> workstation opencode-auto-ops) -------------

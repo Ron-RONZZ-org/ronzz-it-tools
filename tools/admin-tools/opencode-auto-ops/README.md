@@ -36,6 +36,14 @@ tunnel private key lives in `/home/opencode-auto-ops/.ssh/tunnel_ed25519`, mode
   `ssh -NT -R 127.0.0.1:<port>:127.0.0.1:2222 opencode-auto-ops-tunnel@ronzz-linux-server-2`.
   The server account is restricted with an sshd `Match` block and an
   `authorized_keys` entry: `restrict,port-forwarding,permitlisten="127.0.0.1:<port>",command="/bin/false"`.
+  Keepalives on both ends (`ServerAliveInterval 15` / `ClientAliveInterval 15`,
+  count 3) detect a dead path in ~45 s and release the server loopback port;
+  the unit backs off on failure (`RestartSec=5`, `RestartSteps=4`,
+  `RestartMaxDelaySec=30`) instead of spinning every 5 s.
+  Each workstation has its own tunnel keypair; the installer regenerates one
+  whose comment is not `opencode-auto-ops tunnel <host>` and
+  `register-workstation.sh` refuses a key blob already registered to another
+  host or a port already assigned to another host.
 - **Server -> workstation:** `/usr/local/bin/opencode-auto-ops <host> <command> [args...]`
   looks up the host's loopback port in `/etc/opencode-auto-ops/hosts.conf`,
   connects as `opencode-auto-ops@127.0.0.1` through the tunnel, and pins the
