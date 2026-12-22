@@ -151,6 +151,16 @@ fetch_dotfiles() {
     git -C "$DOTFILES_REPO_DIR" reset --quiet --hard "origin/$DOTFILES_BRANCH" \
       || die "failed to reset dotfiles checkout"
   fi
+  # reset --hard leaves untracked files behind: stale lefthook shims written by
+  # an earlier `lefthook install --force` would otherwise stay in git-hooks/.
+  git -C "$DOTFILES_REPO_DIR" clean --quiet -fdx \
+    || die "failed to clean dotfiles checkout"
+  # Repair hook modes even if the checkout or filesystem dropped +x.
+  local hook
+  for hook in "$DOTFILES_REPO_DIR"/git-hooks/pre-* "$DOTFILES_REPO_DIR"/git-hooks/post-*; do
+    [ -f "$hook" ] || continue
+    chmod +x "$hook" || die "failed to make dotfiles hook executable: $hook"
+  done
   git -C "$DOTFILES_REPO_DIR" log -1 --format='dotfiles_commit=%h' || true
 }
 
