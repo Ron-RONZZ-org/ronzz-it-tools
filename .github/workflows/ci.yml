@@ -21,6 +21,8 @@ jobs:
               tools/admin-tools/opencode-auto-ops/server/opencode-auto-ops \
               tools/admin-tools/opencode-auto-ops/server/install-server.sh \
               tools/admin-tools/opencode-auto-ops/server/register-workstation.sh \
+              tools/admin-tools/opencode-auto-ops/server/health-check.sh \
+              tools/admin-tools/opencode-auto-ops/server/unregister-workstation.sh \
               tools/admin-tools/opencode-auto-ops/workstation/install-workstation.sh \
               tools/admin-tools/opencode-auto-ops/workstation/libexec/opencode-auto-ops-gateway \
               tools/admin-tools/opencode-auto-ops/workstation/libexec/opencode-auto-ops-helper \
@@ -34,3 +36,5 @@ jobs:
         run: python3 -m unittest discover -s tests -p 'test_opencode_session_migrate.py' -v
       - name: Unit tests — opencode-mount-setup (offline)
         run: python3 -m unittest discover -s tests -p 'test_opencode_mount_setup.py' -v
+      - name: Unit tests — opencode-auto-ops (offline)
+        run: python3 -m unittest discover -s tests -p 'test_opencode_auto_ops.py' -v

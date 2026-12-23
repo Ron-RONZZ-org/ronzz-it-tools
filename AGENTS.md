@@ -95,8 +95,10 @@ tools), tests, a README row, and a `RonzzIT:Runbook/<Tool>` page. Update
 
 ```
 tools/admin-tools/opencode-auto-ops/server/opencode-auto-ops       # server CLI wrapper
-tools/admin-tools/opencode-auto-ops/server/install-server.sh       # server setup (idempotent)
+tools/admin-tools/opencode-auto-ops/server/install-server.sh       # server setup (idempotent; includes health timer)
 tools/admin-tools/opencode-auto-ops/server/register-workstation.sh # register tunnel + ops host keys
+tools/admin-tools/opencode-auto-ops/server/unregister-workstation.sh # remove a host registration
+tools/admin-tools/opencode-auto-ops/server/health-check.sh         # tunnel health check (5-min timer)
 tools/admin-tools/opencode-auto-ops/server/artifact-publish.py     # publish approved FreeCAD/freecad-ai release assets
 tools/admin-tools/opencode-auto-ops/workstation/install-workstation.sh # single bash installer
 tools/admin-tools/opencode-auto-ops/workstation/libexec/opencode-auto-ops-gateway
@@ -118,6 +120,10 @@ manifest on the `artifacts` branch of this repo (latest + 1 previous; no
 upstream fetch per workstation; FreeCAD smoke test remains mandatory; apt
 fetches upstream per workstation), and `update-all` runs apt + dotfiles +
 FreeCAD + freecad-ai in one pass.
+The tunnel unit never enters a start-limit lockout (`StartLimitIntervalSec=0`;
+bounded 3 s → 10 s restart delay) and recovers on its own via network-up,
+resume and 2-minute kick helpers; the server health check writes state under
+`/run/opencode-auto-ops-health/` and exits non-zero when a host is down.
 
 ## opencode-session-migrate
 

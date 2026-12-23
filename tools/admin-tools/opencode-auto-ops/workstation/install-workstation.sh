@@ -275,21 +275,79 @@ TUNNEL_UNIT="[Unit]
 Description=opencode-auto-ops reverse SSH tunnel to $SERVER_HOST ($TUNNEL_SSH_HOST)
 After=network-online.target
 Wants=network-online.target
-StartLimitIntervalSec=600
-StartLimitBurst=20
+# Never give up: no start-rate limit (StartLimitBurst/Interval would put a
+# long outage into failed(start-limit-hit) and stop retrying); the bounded
+# 3s -> 10s exponential restart delay below is the only backoff.
+StartLimitIntervalSec=0
 
 [Service]
 User=$OPS_USER
 Group=$OPS_USER
-ExecStart=/usr/bin/ssh -NT -i $TUNNEL_KEY $TUNNEL_SSH_OPTIONS -o BatchMode=yes -o IdentitiesOnly=yes -o ConnectTimeout=15 -o TCPKeepAlive=yes -o ServerAliveInterval=15 -o ServerAliveCountMax=3 -o ExitOnForwardFailure=yes -o StrictHostKeyChecking=yes -o UserKnownHostsFile=$CONFIG_DIR/known_hosts -R 127.0.0.1:$TUNNEL_PORT:127.0.0.1:$OPS_SSHD_PORT $TUNNEL_USER_ON_SERVER@$SERVER_HOST
+ExecStart=/usr/bin/ssh -NT -i $TUNNEL_KEY $TUNNEL_SSH_OPTIONS -o BatchMode=yes -o IdentitiesOnly=yes -o ConnectTimeout=10 -o TCPKeepAlive=yes -o ServerAliveInterval=10 -o ServerAliveCountMax=3 -o ExitOnForwardFailure=yes -o StrictHostKeyChecking=yes -o UserKnownHostsFile=$CONFIG_DIR/known_hosts -R 127.0.0.1:$TUNNEL_PORT:127.0.0.1:$OPS_SSHD_PORT $TUNNEL_USER_ON_SERVER@$SERVER_HOST
 Restart=always
-RestartSec=5
-RestartSteps=4
-RestartMaxDelaySec=30
+RestartSec=3
+RestartSteps=5
+RestartMaxDelaySec=10
 
 [Install]
 WantedBy=multi-user.target"
 write_file /etc/systemd/system/opencode-auto-ops-tunnel.service 0644 root root "$TUNNEL_UNIT"
+
+# --- network-up, resume and periodic-kick helpers --------------------------
+# These make the tunnel recover on its own when the workstation is powered
+# back on, resumed from suspend, or its link comes up.
+if [ -d /etc/NetworkManager ]; then
+  run install -d -m 0755 -o root -g root /etc/NetworkManager/dispatcher.d
+  NM_DISPATCH="""#!/bin/sh
+# Managed by ronzz-it-tools tools/admin-tools/opencode-auto-ops/workstation/install-workstation.sh
+# Restart the reverse tunnel as soon as a network link comes up.
+case "$2" in
+  up|dhcp4-change|dhcp6-change|vpn-up)
+    [ -x /bin/systemctl ] && /bin/systemctl restart opencode-auto-ops-tunnel.service >/dev/null 2>&1 || true
+    ;;
+esac
+"""
+  write_file /etc/NetworkManager/dispatcher.d/90-opencode-auto-ops-tunnel 0755 root root "$NM_DISPATCH"
+else
+  say "NetworkManager not present; skipping dispatcher hook"
+fi
+
+SLEEP_HOOK="""#!/bin/sh
+# Managed by ronzz-it-tools tools/admin-tools/opencode-auto-ops/workstation/install-workstation.sh
+# Restart the reverse tunnel after resume from suspend/hibernate.
+if [ "$1" = "post" ]; then
+  case "$2" in
+    suspend|hibernate|hybrid-sleep|suspend-then-hibernate)
+      [ -x /bin/systemctl ] && /bin/systemctl restart opencode-auto-ops-tunnel.service >/dev/null 2>&1 || true
+      ;;
+  esac
+fi
+"""
+if [ -d /usr/lib/systemd/system-sleep ]; then
+  write_file /usr/lib/systemd/system-sleep/opencode-auto-ops-tunnel 0755 root root "$SLEEP_HOOK"
+else
+  say "systemd system-sleep directory not present; skipping resume hook"
+fi
+
+KICK_SERVICE="[Unit]
+Description=Kick the opencode-auto-ops reverse tunnel if it is not running
+
+[Service]
+Type=oneshot
+ExecStart=/bin/systemctl start opencode-auto-ops-tunnel.service"
+write_file /etc/systemd/system/opencode-auto-ops-tunnel-kick.service 0644 root root "$KICK_SERVICE"
+
+KICK_TIMER="[Unit]
+Description=Periodic safety kick for the opencode-auto-ops reverse tunnel
+
+[Timer]
+OnCalendar=*:0/2
+AccuracySec=10s
+Unit=opencode-auto-ops-tunnel-kick.service
+
+[Install]
+WantedBy=timers.target"
+write_file /etc/systemd/system/opencode-auto-ops-tunnel-kick.timer 0644 root root "$KICK_TIMER"
 
 # --- sudoers: only the exact apt commands and the root helper --------------
 APT_GET="$(command -v apt-get || echo /usr/bin/apt-get)"
@@ -329,6 +387,7 @@ sshd -t -f "$SSHD_CONF" || die "sshd config validation failed: $SSHD_CONF"
 systemctl daemon-reload
 systemctl enable --now opencode-auto-ops-sshd.service
 systemctl enable opencode-auto-ops-tunnel.service >/dev/null 2>&1 || true
+systemctl enable --now opencode-auto-ops-tunnel-kick.timer
 # The tunnel is restarted only after the server registration below succeeds:
 # restarting before the key is on the server makes sshd refuse it and systemd
 # spin on "Permission denied" every few seconds.

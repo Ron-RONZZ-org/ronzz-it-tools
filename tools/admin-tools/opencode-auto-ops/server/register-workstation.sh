@@ -10,9 +10,9 @@
 set -euo pipefail
 
 TUNNEL_USER="opencode-auto-ops-tunnel"
-AUTH_KEYS="/var/lib/$TUNNEL_USER/.ssh/authorized_keys"
-HOSTS_CONF="/etc/opencode-auto-ops/hosts.conf"
-KNOWN_HOSTS="/etc/opencode-auto-ops/known_hosts"
+AUTH_KEYS="${OPENCODE_AUTO_OPS_AUTH_KEYS:-/var/lib/$TUNNEL_USER/.ssh/authorized_keys}"
+HOSTS_CONF="${OPENCODE_AUTO_OPS_HOSTS_CONF:-/etc/opencode-auto-ops/hosts.conf}"
+KNOWN_HOSTS="${OPENCODE_AUTO_OPS_KNOWN_HOSTS:-/etc/opencode-auto-ops/known_hosts}"
 
 HOST=""; PORT=""; TUNNEL_PUB=""; OPS_HOST_PUB=""
 
@@ -77,6 +77,8 @@ printf 'restrict,port-forwarding,permitlisten="127.0.0.1:%s",command="/bin/false
 install -m 0600 -o "$TUNNEL_USER" -g "$TUNNEL_USER" "$tmp" "$AUTH_KEYS"
 
 [ -f "$KNOWN_HOSTS" ] || install -m 0644 -o root -g root /dev/null "$KNOWN_HOSTS"
+dup_host="$(awk -v blob="$h_blob" -v p="[127.0.0.1]:$PORT" 'index($0, blob) && $1 != p {print $1; exit}' "$KNOWN_HOSTS")"
+[ -z "$dup_host" ] || die "ops-sshd host key is already registered for $dup_host; this workstation is likely a copy of another host (same /etc/ssh/ssh_host_opencode_auto_ops_ed25519 key). Remove /etc/ssh/ssh_host_opencode_auto_ops_ed25519* on $HOST and rerun its installer"
 tmpk="$(mktemp)"
 trap 'rm -f "$tmp" "$tmpk"' EXIT
 awk -v p="[127.0.0.1]:$PORT" '$1 != p {print}' "$KNOWN_HOSTS" > "$tmpk"
