@@ -101,6 +101,8 @@ tools/admin-tools/opencode-auto-ops/server/unregister-workstation.sh # remove a 
 tools/admin-tools/opencode-auto-ops/server/health-check.sh         # tunnel health check (5-min timer)
 tools/admin-tools/opencode-auto-ops/server/artifact-publish.py     # publish approved FreeCAD/freecad-ai release assets
 tools/admin-tools/opencode-auto-ops/workstation/install-workstation.sh # single bash installer
+tools/admin-tools/opencode-auto-ops/workstation/hooks/networkmanager-dispatcher # link-up tunnel restart hook
+tools/admin-tools/opencode-auto-ops/workstation/hooks/systemd-sleep # post-resume tunnel restart hook
 tools/admin-tools/opencode-auto-ops/workstation/libexec/opencode-auto-ops-gateway
 tools/admin-tools/opencode-auto-ops/workstation/libexec/opencode-auto-ops-helper
 tools/admin-tools/opencode-auto-ops/workstation/libexec/opencode-auto-ops-manifest

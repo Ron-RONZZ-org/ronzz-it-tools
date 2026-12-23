@@ -24,6 +24,8 @@ jobs:
               tools/admin-tools/opencode-auto-ops/server/health-check.sh \
               tools/admin-tools/opencode-auto-ops/server/unregister-workstation.sh \
               tools/admin-tools/opencode-auto-ops/workstation/install-workstation.sh \
+              tools/admin-tools/opencode-auto-ops/workstation/hooks/networkmanager-dispatcher \
+              tools/admin-tools/opencode-auto-ops/workstation/hooks/systemd-sleep \
               tools/admin-tools/opencode-auto-ops/workstation/libexec/opencode-auto-ops-gateway \
               tools/admin-tools/opencode-auto-ops/workstation/libexec/opencode-auto-ops-helper \
               tools/admin-tools/opencode-auto-ops/workstation/libexec/opencode-auto-ops-manifest \

@@ -11,6 +11,9 @@ from pathlib import Path
 
 REPO = Path(__file__).resolve().parents[1]
 HEALTH = REPO / "tools/admin-tools/opencode-auto-ops/server/health-check.sh"
+AUTO_OPS = REPO / "tools/admin-tools/opencode-auto-ops"
+INSTALLER = AUTO_OPS / "workstation/install-workstation.sh"
+HOOKS = AUTO_OPS / "workstation/hooks"
 
 TCP_HEADER = "  sl  local_address rem_address   st tx_queue rx_queue tr tm->when retrnsmt   uid  timeout inode\n"
 
@@ -104,6 +107,30 @@ class HealthCheckTests(unittest.TestCase):
             r = subprocess.run(["bash", str(HEALTH)], env=env, capture_output=True, text=True)
             self.assertEqual(r.returncode, 2)
             self.assertIn("host registry not found", r.stderr)
+
+
+class WorkstationHookTests(unittest.TestCase):
+    """The tunnel hooks are files, not inline shell strings: an inline template
+    with $1/$2 was expanded by the installer's own shell under set -u."""
+
+    def test_hook_scripts_parse(self):
+        for name in ("networkmanager-dispatcher", "systemd-sleep"):
+            path = HOOKS / name
+            self.assertTrue(path.is_file(), path)
+            r = subprocess.run(["sh", "-n", str(path)], capture_output=True, text=True)
+            self.assertEqual(r.returncode, 0, r.stderr)
+
+    def test_installer_copies_hook_files(self):
+        text = INSTALLER.read_text(encoding="utf-8")
+        self.assertIn("install_hook networkmanager-dispatcher", text)
+        self.assertIn("install_hook systemd-sleep", text)
+        self.assertNotIn("NM_DISPATCH=", text)
+        self.assertNotIn("SLEEP_HOOK=", text)
+
+    def test_hooks_restart_tunnel_service(self):
+        for name in ("networkmanager-dispatcher", "systemd-sleep"):
+            text = (HOOKS / name).read_text(encoding="utf-8")
+            self.assertIn("systemctl restart opencode-auto-ops-tunnel.service", text)
 
 
 if __name__ == "__main__":

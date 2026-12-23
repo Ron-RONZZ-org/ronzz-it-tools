@@ -19,6 +19,9 @@ server/
   ssh_host_ed25519_key.pub          server host public key pinned by workstation tunnels
 workstation/
   install-workstation.sh            single bash installer for a workstation (run as root)
+  hooks/
+    networkmanager-dispatcher       installed as /etc/NetworkManager/dispatcher.d/90-opencode-auto-ops-tunnel
+    systemd-sleep                   installed as /usr/lib/systemd/system-sleep/opencode-auto-ops-tunnel
   libexec/
     opencode-auto-ops-gateway       forced command; parses SSH_ORIGINAL_COMMAND
     opencode-auto-ops-helper        root-only fixed procedures
