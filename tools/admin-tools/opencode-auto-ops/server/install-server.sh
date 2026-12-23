@@ -129,9 +129,9 @@ Match User $TUNNEL_USER
     X11Forwarding no
     PermitTTY no
     ForceCommand /bin/false
-    # Reap dead tunnel sessions quickly (45 s) so a stale session cannot hold
+    # Reap dead tunnel sessions quickly (30 s) so a stale session cannot hold
     # the loopback listen port and block the workstation's reconnect.
-    ClientAliveInterval 15
+    ClientAliveInterval 10
     ClientAliveCountMax 3"
 if [ -f "$SSHD_DROPIN" ] && [ "$(cat "$SSHD_DROPIN")" = "$SSHD_CONTENT" ]; then
   say "unchanged $SSHD_DROPIN"
@@ -160,10 +160,10 @@ fi
 if [ "$DRY_RUN" != 1 ]; then
   alive="$(sshd -T -C user="$TUNNEL_USER",host=localhost,addr=127.0.0.1 2>/dev/null \
     | awk '$1=="clientaliveinterval"{i=$2} $1=="clientalivecountmax"{c=$2} END{print i"/"c}')"
-  if [ "$alive" = "15/3" ]; then
-    say "tunnel session keepalive effective: ClientAliveInterval 15, ClientAliveCountMax 3"
+  if [ "$alive" = "10/3" ]; then
+    say "tunnel session keepalive effective: ClientAliveInterval 10, ClientAliveCountMax 3"
   else
-    say "warning: sshd reports ClientAliveInterval/CountMax $alive for $TUNNEL_USER (expected 15/3)"
+    say "warning: sshd reports ClientAliveInterval/CountMax $alive for $TUNNEL_USER (expected 10/3)"
   fi
 fi
 
@@ -198,6 +198,71 @@ else
     install -m 0755 -o root -g root "$WRAPPER_SRC" "$WRAPPER_DEST"
     say "installed $WRAPPER_DEST"
   fi
+fi
+
+# --- tunnel health check + timer -------------------------------------------
+HEALTH_SRC="$SCRIPT_DIR/health-check.sh"
+HEALTH_DEST="/usr/local/libexec/opencode-auto-ops/health-check"
+[ -f "$HEALTH_SRC" ] || die "health-check source not found: $HEALTH_SRC"
+if [ -f "$HEALTH_DEST" ] && cmp -s "$HEALTH_SRC" "$HEALTH_DEST"; then
+  say "unchanged $HEALTH_DEST"
+else
+  if [ "$DRY_RUN" = 1 ]; then
+    say "[dry-run] would install $HEALTH_DEST"
+  else
+    install -d -m 0755 -o root -g root /usr/local/libexec/opencode-auto-ops
+    install -m 0755 -o root -g root "$HEALTH_SRC" "$HEALTH_DEST"
+    say "installed $HEALTH_DEST"
+  fi
+fi
+
+HEALTH_SERVICE="[Unit]
+Description=opencode-auto-ops tunnel health check
+
+[Service]
+Type=oneshot
+ExecStart=$HEALTH_DEST"
+if [ -f /etc/systemd/system/opencode-auto-ops-health.service ] \
+    && [ "$(cat /etc/systemd/system/opencode-auto-ops-health.service)" = "$HEALTH_SERVICE" ]; then
+  say "unchanged /etc/systemd/system/opencode-auto-ops-health.service"
+else
+  if [ "$DRY_RUN" = 1 ]; then
+    say "[dry-run] would write /etc/systemd/system/opencode-auto-ops-health.service"
+  else
+    printf '%s\n' "$HEALTH_SERVICE" > /etc/systemd/system/opencode-auto-ops-health.service
+    chmod 0644 /etc/systemd/system/opencode-auto-ops-health.service
+    chown root:root /etc/systemd/system/opencode-auto-ops-health.service
+    say "wrote /etc/systemd/system/opencode-auto-ops-health.service"
+  fi
+fi
+
+HEALTH_TIMER="[Unit]
+Description=Periodic opencode-auto-ops tunnel health check
+
+[Timer]
+OnBootSec=60
+OnUnitActiveSec=300
+AccuracySec=30s
+Unit=opencode-auto-ops-health.service
+
+[Install]
+WantedBy=timers.target"
+if [ -f /etc/systemd/system/opencode-auto-ops-health.timer ] \
+    && [ "$(cat /etc/systemd/system/opencode-auto-ops-health.timer)" = "$HEALTH_TIMER" ]; then
+  say "unchanged /etc/systemd/system/opencode-auto-ops-health.timer"
+else
+  if [ "$DRY_RUN" = 1 ]; then
+    say "[dry-run] would write /etc/systemd/system/opencode-auto-ops-health.timer"
+  else
+    printf '%s\n' "$HEALTH_TIMER" > /etc/systemd/system/opencode-auto-ops-health.timer
+    chmod 0644 /etc/systemd/system/opencode-auto-ops-health.timer
+    chown root:root /etc/systemd/system/opencode-auto-ops-health.timer
+    say "wrote /etc/systemd/system/opencode-auto-ops-health.timer"
+  fi
+fi
+if [ "$DRY_RUN" != 1 ] && command -v systemctl >/dev/null 2>&1; then
+  systemctl daemon-reload
+  systemctl enable --now opencode-auto-ops-health.timer
 fi
 
 if [ "$DRY_RUN" = 1 ]; then

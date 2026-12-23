@@ -10,8 +10,10 @@ is opened on the workstation; the workstation dials a persistent tunnel to
 ```
 ops_key.pub                         public key of the server->workstation ops key (private key on server)
 server/
-  install-server.sh                 server setup (tunnel account, sshd Match, registry, ops key, wrapper)
+  install-server.sh                 server setup (tunnel account, sshd Match, registry, ops key, wrapper, health timer)
   register-workstation.sh           add a workstation's tunnel pubkey + ops-sshd host key
+  unregister-workstation.sh         remove a workstation's registry, tunnel key and host-key pin
+  health-check.sh                   tunnel health check (installed as /usr/local/libexec/opencode-auto-ops/health-check)
   artifact-publish.py               download/verify once on server, publish Forgejo release asset + manifest
   opencode-auto-ops                 server CLI wrapper (installed to /usr/local/bin/opencode-auto-ops)
   ssh_host_ed25519_key.pub          server host public key pinned by workstation tunnels
@@ -36,14 +38,27 @@ tunnel private key lives in `/home/opencode-auto-ops/.ssh/tunnel_ed25519`, mode
   `ssh -NT -R 127.0.0.1:<port>:127.0.0.1:2222 opencode-auto-ops-tunnel@ronzz-linux-server-2`.
   The server account is restricted with an sshd `Match` block and an
   `authorized_keys` entry: `restrict,port-forwarding,permitlisten="127.0.0.1:<port>",command="/bin/false"`.
-  Keepalives on both ends (`ServerAliveInterval 15` / `ClientAliveInterval 15`,
-  count 3) detect a dead path in ~45 s and release the server loopback port;
-  the unit backs off on failure (`RestartSec=5`, `RestartSteps=4`,
-  `RestartMaxDelaySec=30`) instead of spinning every 5 s.
+  Keepalives on both ends (`ServerAliveInterval 10` / `ClientAliveInterval 10`,
+  count 3) detect a dead path in ~30 s and release the server loopback port.
+  The unit never gives up: `StartLimitIntervalSec=0` (no start-rate lockout)
+  and a bounded exponential restart delay (`RestartSec=3`, `RestartSteps=5`,
+  `RestartMaxDelaySec=10` → 3 s → ~4.5 s → ~6.7 s → 10 s cap). Three helpers
+  make it recover on its own when the host is turned back on or its link
+  returns: a NetworkManager dispatcher hook (restart on `up`/DHCP/vpn-up), a
+  `systemd-sleep` post-resume hook, and a 2-minute `opencode-auto-ops-tunnel-kick.timer`
+  safety net (`systemctl start opencode-auto-ops-tunnel`). The server installs
+  a 5-minute `opencode-auto-ops-health.timer` that runs `health-check.sh`:
+  it reads `hosts.conf`, checks the loopback ports in `/proc/net/tcp`, writes
+  `status`/`up_since`/`down_since`/`last_ok` to `/run/opencode-auto-ops-health/<host>`
+  and logs up/down transitions (`logger -t opencode-auto-ops-health`), exiting
+  non-zero when any host is down.
   Each workstation has its own tunnel keypair; the installer regenerates one
   whose comment is not `opencode-auto-ops tunnel <host>` and
   `register-workstation.sh` refuses a key blob already registered to another
-  host or a port already assigned to another host.
+  host, an ops-sshd host key already pinned for another port (a copied
+  `/etc/ssh/ssh_host_opencode_auto_ops_ed25519`), or a port already assigned
+  to another host. `unregister-workstation.sh --host NAME` removes a stale or
+  renamed host (hosts.conf line, authorized_keys line, known_hosts pin).
 - **Server -> workstation:** `/usr/local/bin/opencode-auto-ops <host> <command> [args...]`
   looks up the host's loopback port in `/etc/opencode-auto-ops/hosts.conf`,
   connects as `opencode-auto-ops@127.0.0.1` through the tunnel, and pins the
