@@ -1,0 +1,11 @@
+#!/bin/sh
+# Managed by ronzz-it-tools tools/admin-tools/opencode-auto-ops/workstation/install-workstation.sh
+# systemd-sleep hook: restart the reverse tunnel after resume from suspend
+# or hibernate (systemd passes pre|post as $1 and the operation as $2).
+if [ "${1:-}" = "post" ]; then
+  case "${2:-}" in
+    suspend|hibernate|hybrid-sleep|suspend-then-hibernate)
+      [ -x /bin/systemctl ] && /bin/systemctl restart opencode-auto-ops-tunnel.service >/dev/null 2>&1 || true
+      ;;
+  esac
+fi

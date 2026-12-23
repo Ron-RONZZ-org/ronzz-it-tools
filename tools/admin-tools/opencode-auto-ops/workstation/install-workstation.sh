@@ -295,36 +295,29 @@ write_file /etc/systemd/system/opencode-auto-ops-tunnel.service 0644 root root "
 
 # --- network-up, resume and periodic-kick helpers --------------------------
 # These make the tunnel recover on its own when the workstation is powered
-# back on, resumed from suspend, or its link comes up.
+# back on, resumed from suspend, or its link comes up. The hook scripts live
+# under hooks/ and are copied as files: their $1/$2 positional arguments are
+# never expanded by this installer's shell.
+install_hook() {
+  local src="$SCRIPT_DIR/hooks/$1" dest="$2"
+  [ -f "$src" ] || die "missing hook source: $src"
+  if [ -f "$dest" ] && cmp -s "$src" "$dest"; then
+    say "unchanged $dest"; return 0
+  fi
+  if [ "$DRY_RUN" = 1 ]; then say "[dry-run] would write $dest"; return 0; fi
+  install -m 0755 -o root -g root "$src" "$dest"
+  say "wrote $dest"
+}
+
 if [ -d /etc/NetworkManager ]; then
   run install -d -m 0755 -o root -g root /etc/NetworkManager/dispatcher.d
-  NM_DISPATCH="""#!/bin/sh
-# Managed by ronzz-it-tools tools/admin-tools/opencode-auto-ops/workstation/install-workstation.sh
-# Restart the reverse tunnel as soon as a network link comes up.
-case "$2" in
-  up|dhcp4-change|dhcp6-change|vpn-up)
-    [ -x /bin/systemctl ] && /bin/systemctl restart opencode-auto-ops-tunnel.service >/dev/null 2>&1 || true
-    ;;
-esac
-"""
-  write_file /etc/NetworkManager/dispatcher.d/90-opencode-auto-ops-tunnel 0755 root root "$NM_DISPATCH"
+  install_hook networkmanager-dispatcher /etc/NetworkManager/dispatcher.d/90-opencode-auto-ops-tunnel
 else
   say "NetworkManager not present; skipping dispatcher hook"
 fi
 
-SLEEP_HOOK="""#!/bin/sh
-# Managed by ronzz-it-tools tools/admin-tools/opencode-auto-ops/workstation/install-workstation.sh
-# Restart the reverse tunnel after resume from suspend/hibernate.
-if [ "$1" = "post" ]; then
-  case "$2" in
-    suspend|hibernate|hybrid-sleep|suspend-then-hibernate)
-      [ -x /bin/systemctl ] && /bin/systemctl restart opencode-auto-ops-tunnel.service >/dev/null 2>&1 || true
-      ;;
-  esac
-fi
-"""
 if [ -d /usr/lib/systemd/system-sleep ]; then
-  write_file /usr/lib/systemd/system-sleep/opencode-auto-ops-tunnel 0755 root root "$SLEEP_HOOK"
+  install_hook systemd-sleep /usr/lib/systemd/system-sleep/opencode-auto-ops-tunnel
 else
   say "systemd system-sleep directory not present; skipping resume hook"
 fi
