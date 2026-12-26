@@ -109,8 +109,10 @@ update-all
 - `dotfiles check|apply` fetches `ronzz-dotfiles` (`main`) into a root-managed
   clone under `/var/lib/opencode-auto-ops/repos/ronzz-dotfiles`, cleans
   untracked files (`git clean -fdx`; stale lefthook shims cannot linger in
-  `git-hooks/`), forces every regular file in `git-hooks/` except `lib.sh`
-  executable (all hook entry points, including `prepare-commit-msg`), manages
+  `git-hooks/`), opens the root-owned checkout to the target user (`0755` on
+  the clone and `git-hooks/` dirs, `0755` on every hook entry point — including
+  `prepare-commit-msg` — and `0644` on `lib.sh`; the helper runs under
+  `umask 077`), manages
   `~rongzhou/.git-hooks` -> `git-hooks/` and
   `core.hooksPath`, and applies file entries from an optional `deploy.tsv`
   manifest in that repo (`<repo-relative-source><TAB><path-relative-to-/home/rongzhou>`;
