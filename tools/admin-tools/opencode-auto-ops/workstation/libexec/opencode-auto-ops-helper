@@ -155,10 +155,14 @@ fetch_dotfiles() {
   # an earlier `lefthook install --force` would otherwise stay in git-hooks/.
   git -C "$DOTFILES_REPO_DIR" clean --quiet -fdx \
     || die "failed to clean dotfiles checkout"
-  # Repair hook modes even if the checkout or filesystem dropped +x.
+  # Repair hook modes even if the checkout or filesystem dropped +x. Every
+  # regular file in git-hooks/ is a hook entry point (including names that do
+  # not match pre-*/post-*, e.g. prepare-commit-msg); lib.sh is sourced by the
+  # dispatchers and stays non-executable.
   local hook
-  for hook in "$DOTFILES_REPO_DIR"/git-hooks/pre-* "$DOTFILES_REPO_DIR"/git-hooks/post-*; do
+  for hook in "$DOTFILES_REPO_DIR"/git-hooks/*; do
     [ -f "$hook" ] || continue
+    case "${hook##*/}" in lib.sh) continue ;; esac
     chmod +x "$hook" || die "failed to make dotfiles hook executable: $hook"
   done
   git -C "$DOTFILES_REPO_DIR" log -1 --format='dotfiles_commit=%h' || true
