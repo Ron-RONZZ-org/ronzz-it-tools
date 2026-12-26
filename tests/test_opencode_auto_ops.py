@@ -13,6 +13,7 @@ REPO = Path(__file__).resolve().parents[1]
 HEALTH = REPO / "tools/admin-tools/opencode-auto-ops/server/health-check.sh"
 AUTO_OPS = REPO / "tools/admin-tools/opencode-auto-ops"
 INSTALLER = AUTO_OPS / "workstation/install-workstation.sh"
+HELPER = AUTO_OPS / "workstation/libexec/opencode-auto-ops-helper"
 HOOKS = AUTO_OPS / "workstation/hooks"
 
 TCP_HEADER = "  sl  local_address rem_address   st tx_queue rx_queue tr tm->when retrnsmt   uid  timeout inode\n"
@@ -131,6 +132,41 @@ class WorkstationHookTests(unittest.TestCase):
         for name in ("networkmanager-dispatcher", "systemd-sleep"):
             text = (HOOKS / name).read_text(encoding="utf-8")
             self.assertIn("systemctl restart opencode-auto-ops-tunnel.service", text)
+
+
+class DotfilesHookModeTests(unittest.TestCase):
+    """The hook-mode repair must cover every hook entry point: the narrow
+    pre-*/post-* glob skipped prepare-commit-msg (a tracked dispatcher)."""
+
+    def test_helper_chmods_every_hook_entry_point(self):
+        text = HELPER.read_text(encoding="utf-8")
+        self.assertNotIn("git-hooks/pre-*", text)
+        self.assertNotIn("git-hooks/post-*", text)
+        self.assertIn('"$DOTFILES_REPO_DIR"/git-hooks/*', text)
+        self.assertIn("lib.sh) continue", text)
+
+    def test_helper_chmod_skips_lib_sh_and_chmods_others(self):
+        # Mirror the helper's loop against a temp git-hooks directory: every
+        # regular file except lib.sh becomes executable.
+        with tempfile.TemporaryDirectory() as d:
+            hooks = Path(d) / "git-hooks"
+            hooks.mkdir()
+            (hooks / "lib.sh").write_text("#!/bin/sh\n", encoding="utf-8")
+            (hooks / "prepare-commit-msg").write_text("#!/bin/sh\n", encoding="utf-8")
+            (hooks / "commit-msg").write_text("#!/bin/sh\n", encoding="utf-8")
+            (hooks / "pre-commit").write_text("#!/bin/sh\n", encoding="utf-8")
+            for p in hooks.iterdir():
+                p.chmod(0o644)
+            script = HELPER.read_text(encoding="utf-8")
+            start = script.index('  for hook in "$DOTFILES_REPO_DIR"/git-hooks/*; do')
+            end = script.index("done", start) + len("done")
+            loop = script[start:end].replace("$DOTFILES_REPO_DIR", d)
+            r = subprocess.run(["bash", "-c", 'die() { exit 1; }\n' + loop],
+                               capture_output=True, text=True)
+            self.assertEqual(r.returncode, 0, r.stderr)
+            for name in ("prepare-commit-msg", "commit-msg", "pre-commit"):
+                self.assertTrue(os.access(hooks / name, os.X_OK), name)
+            self.assertFalse(os.access(hooks / "lib.sh", os.X_OK), "lib.sh")
 
 
 if __name__ == "__main__":
