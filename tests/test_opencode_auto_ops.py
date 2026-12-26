@@ -135,38 +135,46 @@ class WorkstationHookTests(unittest.TestCase):
 
 
 class DotfilesHookModeTests(unittest.TestCase):
-    """The hook-mode repair must cover every hook entry point: the narrow
-    pre-*/post-* glob skipped prepare-commit-msg (a tracked dispatcher)."""
+    """The hook repair must cover every hook entry point and open the root-only
+    checkout to the target user: the helper runs under umask 077, so git
+    (running as rongzhou) otherwise gets EACCES on ~/.git-hooks and reports
+    every hook name it tries as "not set as executable"."""
 
-    def test_helper_chmods_every_hook_entry_point(self):
+    def test_helper_opens_checkout_and_chmods_every_hook_entry_point(self):
         text = HELPER.read_text(encoding="utf-8")
         self.assertNotIn("git-hooks/pre-*", text)
         self.assertNotIn("git-hooks/post-*", text)
+        self.assertIn('chmod 0755 "$DOTFILES_REPO_DIR" "$DOTFILES_REPO_DIR/git-hooks"', text)
         self.assertIn('"$DOTFILES_REPO_DIR"/git-hooks/*', text)
-        self.assertIn("lib.sh) continue", text)
+        self.assertIn("lib.sh) chmod 0644", text)
 
-    def test_helper_chmod_skips_lib_sh_and_chmods_others(self):
-        # Mirror the helper's loop against a temp git-hooks directory: every
-        # regular file except lib.sh becomes executable.
+    def test_checkout_opened_for_target_user_with_expected_modes(self):
+        # Reproduce the umask-077 checkout (0700 dirs, 0600 files) and run the
+        # helper's chmod block against it.
         with tempfile.TemporaryDirectory() as d:
-            hooks = Path(d) / "git-hooks"
+            checkout = Path(d)
+            hooks = checkout / "git-hooks"
             hooks.mkdir()
             (hooks / "lib.sh").write_text("#!/bin/sh\n", encoding="utf-8")
             (hooks / "prepare-commit-msg").write_text("#!/bin/sh\n", encoding="utf-8")
             (hooks / "commit-msg").write_text("#!/bin/sh\n", encoding="utf-8")
             (hooks / "pre-commit").write_text("#!/bin/sh\n", encoding="utf-8")
             for p in hooks.iterdir():
-                p.chmod(0o644)
+                p.chmod(0o600)
+            hooks.chmod(0o700)
+            checkout.chmod(0o700)
             script = HELPER.read_text(encoding="utf-8")
-            start = script.index('  for hook in "$DOTFILES_REPO_DIR"/git-hooks/*; do')
+            start = script.index('  chmod 0755 "$DOTFILES_REPO_DIR"')
             end = script.index("done", start) + len("done")
-            loop = script[start:end].replace("$DOTFILES_REPO_DIR", d)
-            r = subprocess.run(["bash", "-c", 'die() { exit 1; }\n' + loop],
+            block = script[start:end].replace("$DOTFILES_REPO_DIR", d)
+            r = subprocess.run(["bash", "-c", 'die() { exit 1; }\n' + block],
                                capture_output=True, text=True)
             self.assertEqual(r.returncode, 0, r.stderr)
+            self.assertEqual(checkout.stat().st_mode & 0o777, 0o755)
+            self.assertEqual(hooks.stat().st_mode & 0o777, 0o755)
             for name in ("prepare-commit-msg", "commit-msg", "pre-commit"):
-                self.assertTrue(os.access(hooks / name, os.X_OK), name)
-            self.assertFalse(os.access(hooks / "lib.sh", os.X_OK), "lib.sh")
+                self.assertEqual((hooks / name).stat().st_mode & 0o777, 0o755, name)
+            self.assertEqual((hooks / "lib.sh").stat().st_mode & 0o777, 0o644)
 
 
 if __name__ == "__main__":

@@ -155,15 +155,22 @@ fetch_dotfiles() {
   # an earlier `lefthook install --force` would otherwise stay in git-hooks/.
   git -C "$DOTFILES_REPO_DIR" clean --quiet -fdx \
     || die "failed to clean dotfiles checkout"
-  # Repair hook modes even if the checkout or filesystem dropped +x. Every
-  # regular file in git-hooks/ is a hook entry point (including names that do
-  # not match pre-*/post-*, e.g. prepare-commit-msg); lib.sh is sourced by the
-  # dispatchers and stays non-executable.
+  # This helper runs under umask 077, so the root-owned clone and its checkout
+  # are root-only (0700/0600). The target user's git must traverse the checkout
+  # and the git-hooks/ directory, read lib.sh (sourced by the dispatchers), and
+  # execute every hook entry point — otherwise git cannot stat() the hooks and
+  # warns "hook was ignored because it's not set as executable" for every hook.
+  # Every regular file in git-hooks/ is a hook entry point (including names that
+  # do not match pre-*/post-*, e.g. prepare-commit-msg); lib.sh stays 0644.
+  chmod 0755 "$DOTFILES_REPO_DIR" "$DOTFILES_REPO_DIR/git-hooks" \
+    || die "failed to open dotfiles checkout to the target user"
   local hook
   for hook in "$DOTFILES_REPO_DIR"/git-hooks/*; do
     [ -f "$hook" ] || continue
-    case "${hook##*/}" in lib.sh) continue ;; esac
-    chmod +x "$hook" || die "failed to make dotfiles hook executable: $hook"
+    case "${hook##*/}" in
+      lib.sh) chmod 0644 "$hook" || die "failed to make dotfiles lib readable: $hook" ;;
+      *) chmod 0755 "$hook" || die "failed to make dotfiles hook executable: $hook" ;;
+    esac
   done
   git -C "$DOTFILES_REPO_DIR" log -1 --format='dotfiles_commit=%h' || true
 }
