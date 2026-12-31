@@ -88,7 +88,7 @@ repository:
   written in two shapes (`repo:tag@sha256:…` and `repo@sha256:…`); a `sed`
   pattern matching only one of them reports success and changes nothing.
   `mcp-deploy` matches both and then asserts the digest is in the file.
-- **The compose project spans four files.** `docker compose up` with only
+- **The compose project spans every compose file of its directory** (the `mcp` project at `/opt/mcp` is one file; the retired `openwebui` project carried four). `docker compose up` with only
   one of them changes the project's definition; `mcp-deploy` always passes
   the full set.
 - **A digest pin cannot be updated by `docker compose pull`.** The pin has

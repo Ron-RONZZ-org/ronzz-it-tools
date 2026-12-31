@@ -21,17 +21,17 @@
 # Usage: mcp-deploy <image-ref> <service> <compose-file> [compose-file...]
 #   <image-ref>    e.g. ghcr.io/ron-ronzz-org/svg-mcp:sha-abc1234
 #   <service>      compose service name, e.g. svg-mcp
-#   <compose-file> compose file holding the service, e.g. /opt/openwebui/docker-compose.svg.yml
+#   <compose-file> compose file holding the service, e.g. /opt/mcp/docker-compose.yml
 #
 # Environment:
-#   COMPOSE_PROJECT_NAME  compose project (default: openwebui)
-#   COMPOSE_DIR           directory holding the compose files (default: /opt/openwebui)
+#   COMPOSE_PROJECT_NAME  compose project (default: mcp)
+#   COMPOSE_DIR           directory holding the compose files (default: /opt/mcp)
 #   DEPLOY_WAIT_TIMEOUT   seconds to wait for health (default: 180)
 
 set -euo pipefail
 
-COMPOSE_DIR="${COMPOSE_DIR:-/opt/openwebui}"
-COMPOSE_PROJECT_NAME="${COMPOSE_PROJECT_NAME:-openwebui}"
+COMPOSE_DIR="${COMPOSE_DIR:-/opt/mcp}"
+COMPOSE_PROJECT_NAME="${COMPOSE_PROJECT_NAME:-mcp}"
 DEPLOY_WAIT_TIMEOUT="${DEPLOY_WAIT_TIMEOUT:-180}"
 
 log() { echo "[mcp-deploy] $*"; }
@@ -73,8 +73,10 @@ esac
 log "resolved digest $DIGEST"
 
 # Every compose file of the project takes part in `up`, so the project keeps
-# one consistent definition. The files that actually carry the pin are the
-# ones we rewrite.
+# one consistent definition (the `mcp` project is one file;
+# /opt/openwebui-era projects carried extra
+# docker-compose.{diagrams,playwright,svg}.yml files, still picked up when
+# present). The files that actually carry the pin are the ones we rewrite.
 COMPOSE_FILES=()
 for f in "$COMPOSE_DIR"/docker-compose.yml "$COMPOSE_DIR"/docker-compose.diagrams.yml \
 	"$COMPOSE_DIR"/docker-compose.playwright.yml "$COMPOSE_DIR"/docker-compose.svg.yml; do
