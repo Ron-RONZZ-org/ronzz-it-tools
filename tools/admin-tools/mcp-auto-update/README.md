@@ -24,7 +24,7 @@ is running.
 
 | File | Purpose |
 |---|---|
-| `mcp-deploy` | container deploy: pull → pin → `up -d --wait` → health → rollback |
+| `mcp-deploy` | container deploy: prune → pull → pin → `up -d --wait` → health → rollback |
 | `mcp-deploy-ssh` | forced command of the CI key; checks the request against the allowlist |
 | `mcp-deploy-freecad` | deploy of `freecad-mcp` (a git checkout + systemd unit, not a container) |
 | `services.conf` | allowlist: which image, compose file and services each group may deploy |
@@ -93,6 +93,13 @@ repository:
   the full set.
 - **A digest pin cannot be updated by `docker compose pull`.** The pin has
   to be rewritten to the new digest first.
+- **Every deploy leaves the replaced image behind.** The disk hit 100 %
+  during a pull on 2027-01-01 because nothing pruned them. `mcp-deploy`
+  now prunes all unused images and build cache under a host-wide `flock`
+  (`/run/lock/mcp-deploy.lock`): before the pull when free space is below
+  `DEPLOY_MIN_FREE_KB` (3 GiB default; it fails loudly if still short), and
+  after every successful deploy (`docker image prune -af`, volumes never
+  touched). A rollback therefore re-pulls the previous digest from ghcr.
 - **A push mirror to GitHub must use the SSH user `git`.** With
   `ssh://github.com/…` git logs in as the local user and GitHub rejects the
   deploy key; the address has to be `ssh://git@github.com/…`.
