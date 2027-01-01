@@ -1,8 +1,9 @@
 # AGENTS.md — ronzz-it-tools
 
-Local tooling for ronzz.ORG IT operations. Forgejo
-(`forgejo.ronzz.org/ronzz-org/ronzz-it-tools`) is the source of truth; the
-GitHub mirror (`Ron-RONZZ-org/ronzz-it-tools`) runs CI.
+Local tooling for ronzz.ORG IT operations. GitHub
+(`Ron-RONZZ-org/ronzz-it-tools`) is the source of truth and runs CI (PRs, the
+`unit` check); Forgejo (`forgejo.ronzz.org/ronzz-org/ronzz-it-tools`) keeps a
+read-only pull mirror — never push to Forgejo.
 
 ## Scope
 
@@ -126,6 +127,26 @@ The tunnel unit never enters a start-limit lockout (`StartLimitIntervalSec=0`;
 bounded 3 s → 10 s restart delay) and recovers on its own via network-up,
 resume and 2-minute kick helpers; the server health check writes state under
 `/run/opencode-auto-ops-health/` and exits non-zero when a host is down.
+
+## opencode-client-install
+
+```
+bin/opencode-client-install
+tools/opencode/opencode_client_install.py  # download, verify, back up, install
+tests/test_opencode_client_install.py      # offline, runs in CI
+```
+
+Installs/updates the opencode workstation client (`~/.opencode/bin/opencode`)
+from the public `client-binary` release of `Ron-RONZZ-org/opencode`: the fork
+CI (`.github/workflows/fork-docker-image.yml`) publishes
+`opencode-<2.7.0-stamp-sha7>-linux-x64|linux-arm64` binaries plus their
+`.sha256` and a rolling `manifest.json`. The TUI features (follow output, Copy
+response, Open in web) live in the client binary, so the workstation needs this
+fork build even though the server image is private and unchanged. Invariants:
+verify the SHA-256 before installing (no unverified installs; `--from-file`
+requires `--sha256`), back up the current binary to `opencode.<old>.bak`, install
+atomically, and restore the backup if `--version` fails afterwards. Workstations
+are glibc: `linux-x64` is the baseline build (no AVX2 requirement).
 
 ## opencode-session-migrate
 

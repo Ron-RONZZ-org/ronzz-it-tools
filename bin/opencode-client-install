@@ -1,0 +1,16 @@
+#!/usr/bin/env bash
+# opencode-client-install — install/update the opencode workstation client from
+# the public `client-binary` release asset (fork build; TUI features included).
+#
+#   opencode-client-install            install/update ~/.opencode/bin/opencode
+#   opencode-client-install --check    show installed vs latest, change nothing
+#   opencode-client-install --dry-run  print planned actions
+#   opencode-client-install --version 2.7.0-stamp-<sha7>   pin a build
+#
+# See opencode-client-install --help for all options. No credentials are read or stored.
+
+set -euo pipefail
+
+SELF="$(realpath "${BASH_SOURCE[0]}")"
+ROOT_DIR="$(cd "$(dirname "$SELF")/.." && pwd)"
+exec python3 "$ROOT_DIR/tools/opencode/opencode_client_install.py" "$@"
