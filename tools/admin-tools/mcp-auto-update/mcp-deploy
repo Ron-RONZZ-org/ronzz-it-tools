@@ -37,6 +37,33 @@ DEPLOY_WAIT_TIMEOUT="${DEPLOY_WAIT_TIMEOUT:-180}"
 log() { echo "[mcp-deploy] $*"; }
 fail() { echo "[mcp-deploy] ERROR: $*" >&2; exit 1; }
 
+# Disk safety (added 2027-01-01, after the disk hit 100 % during a pull):
+# every deploy pins the compose file to a new digest, leaving the replaced
+# image behind until something removes it. Prune unused images under a
+# global lock so concurrent deploy jobs cannot delete an image another job
+# has just pulled and not yet attached to its container.
+LOCK_FILE="${DEPLOY_LOCK_FILE:-/run/lock/mcp-deploy.lock}"
+MIN_FREE_KB="${DEPLOY_MIN_FREE_KB:-3145728}" # 3 GiB required before a pull
+DOCKER_ROOT="${DOCKER_ROOT:-/var/lib/docker}"
+
+disk_free_kb() { df -Pk "$DOCKER_ROOT" | awk 'NR==2 {print $4}'; }
+
+# Remove every image and build-cache entry not used by a container. Volumes
+# are never touched (live Nextcloud/Open WebUI/DB data).
+prune_docker_unused() {
+	local out
+	if ! out=$(sudo docker image prune -af 2>&1); then
+		log "WARNING: docker image prune failed: $out"
+		return 0
+	fi
+	log "docker image prune: $(printf '%s\n' "$out" | tail -n 1)"
+	if ! out=$(sudo docker builder prune -af 2>&1); then
+		log "WARNING: docker builder prune failed: $out"
+		return 0
+	fi
+	log "docker builder prune: $(printf '%s\n' "$out" | tail -n 1)"
+}
+
 usage() {
 	echo "usage: mcp-deploy <image-ref> <service> <compose-file> [compose-file...]" >&2
 	exit 2
@@ -54,10 +81,25 @@ case "$IMAGE_REF" in
 esac
 [ -f "${TARGET_FILES[0]}" ] || fail "compose file not found: ${TARGET_FILES[0]}"
 
+# Serialize deploys (and prunes) host-wide; see LOCK_FILE above.
+exec 9>"$LOCK_FILE"
+flock -w 600 9 || fail "timed out waiting for deploy lock $LOCK_FILE"
+
 # The repository part of the reference (without tag or digest) is what the
 # compose file pins, so it is also the string the pin rewrite matches on.
 IMAGE_REPO="${IMAGE_REF%%:*}"
 IMAGE_REPO="${IMAGE_REPO%%@*}"
+
+# Do not attempt a pull without headroom: reclaim first, then fail loudly
+# rather than halfway through a pull ("no space left on device").
+avail_kb="$(disk_free_kb)"
+if [ "$avail_kb" -lt "$MIN_FREE_KB" ]; then
+	log "free space $((avail_kb / 1024)) MB below $((MIN_FREE_KB / 1024)) MB — pruning unused images first"
+	prune_docker_unused
+	avail_kb="$(disk_free_kb)"
+	[ "$avail_kb" -ge "$MIN_FREE_KB" ] || fail "insufficient disk space on $DOCKER_ROOT: $((avail_kb / 1024)) MB free, need $((MIN_FREE_KB / 1024)) MB"
+fi
+log "free space before pull: $((avail_kb / 1024)) MB"
 
 log "pulling $IMAGE_REF"
 if ! sudo docker pull "$IMAGE_REF"; then
@@ -128,4 +170,10 @@ if ! sudo docker compose -p "$COMPOSE_PROJECT_NAME" "${COMPOSE_FILES[@]}" up -d 
 fi
 
 log "deployed $SERVICE at $DIGEST"
+
+# The replaced image is unreferenced now. Prune-all-unused keeps the disk flat
+# between deploys; a later rollback re-pulls the previous digest from ghcr.
+prune_docker_unused
+log "free space after deploy: $(( $(disk_free_kb) / 1024 )) MB"
+
 sudo docker ps --filter "name=^${SERVICE}$" --format 'mcp-deploy: {{.Names}} {{.Status}} {{.Image}}' || true
