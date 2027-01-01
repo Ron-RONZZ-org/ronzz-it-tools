@@ -289,11 +289,6 @@ def install(target: Target, bin_dir: Path, dry_run: bool, no_backup: bool) -> in
             print(f"restored {current} from {backup}", file=sys.stderr)
         raise InstallError(f"{current} --version failed after install; previous binary restored")
     print(f"opencode client {version_output} installed ({target.tag}, sha256 {target.sha256[:12]})")
-    if target.version != "unknown" and target.version not in version_output:
-        print(
-            f"warning: binary reports {version_output!r}, manifest version is {target.version!r}",
-            file=sys.stderr,
-        )
     print("Restart the TUI to use the new client (the server is unchanged).")
     return 0
 
