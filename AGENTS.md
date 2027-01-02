@@ -107,8 +107,7 @@ the tool never pushes (`git push` to the Forgejo mirror fails with
 
 Add `bin/<tool>`, `tools/<tool>_*` (or `tools/admin-tools/<tool>/` for admin
 tools), tests, a README row, and a `RonzzIT:Runbook/<Tool>` page. Update
-`RonzzIT:Main` and the services table in
-`~/shared-ronzz-nextcloud/docs/IT/AGENTS.md`.
+`RonzzIT:Main` and the services table in `~/AGENTS.md`.
 
 ## opencode-auto-ops (admin-tools)
 
