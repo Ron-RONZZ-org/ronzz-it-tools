@@ -6,6 +6,7 @@ documented by its own runbook page on the internal wiki.
 | Tool | What it does | Runbook |
 |---|---|---|
 | `wview` | Renders local `.wiki` files in the browser exactly as the wiki renders them | `RonzzIT:Runbook/RonzzITTools` |
+| `git-remote-normalize` | Normalizes git remotes after the GitHub move: `origin` = GitHub source of truth, `forgejo` = read-only pull mirror, branch upstreams on `origin/<branch>` | `RonzzIT:Runbook/GitRemoteNormalize` |
 | `opencode-session-migrate` | Moves opencode sessions from the local DB into the server-side opencode container (export → import → verify) | `RonzzIT:Runbook/OpenCodeSessionMigrate` |
 | `opencode-mount-setup` | Sets up the `/mnt/opencode` SSHFS mount and Neovim buffer-refresh block on a new machine | `RonzzIT:Runbook/OpenCodeMount` |
 | `opencode-client-install` | Installs/updates the opencode workstation client (`~/.opencode/bin/opencode`) from the public `client-binary` release asset of the fork image repo | `RonzzIT:Runbook/OpenCodeClient` |

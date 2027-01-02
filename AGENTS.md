@@ -85,6 +85,24 @@ a failed `systemctl --user restart` includes the unit status/journal commands
 to find processes still using the mount. No credentials are read or stored; the default SSH identity path is
 used only when present, otherwise SSH config resolves the host alias.
 
+## git-remote-normalize
+
+```
+bin/git-remote-normalize
+tools/git_remote_normalize.py   # remote/tracking normalization for a repo tree
+tests/test_git_remote_normalize.py  # offline, runs in CI
+```
+
+Fixes workstation clones left behind by the 2026-12-30/2027-01-01 move of code
+repos to GitHub: `origin` = GitHub (`Ron-RONZZ-org/<repo>`, source of truth),
+`forgejo` = read-only pull mirror, a third-party upstream previously named
+`origin` renamed `upstream`, duplicate `github` remote removed, and branch
+upstreams on `origin/<branch>` where that branch exists (a branch missing on
+origin is warned about, never forced). Forgejo-only repos (no GitHub repo) are
+skipped. `--dry-run` changes nothing, `--no-fetch` skips the network fetch, and
+the tool never pushes (`git push` to the Forgejo mirror fails with
+`remote: mirror repository is read-only`).
+
 ### Adding a tool
 
 Add `bin/<tool>`, `tools/<tool>_*` (or `tools/admin-tools/<tool>/` for admin

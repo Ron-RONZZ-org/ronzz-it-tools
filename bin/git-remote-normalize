@@ -1,0 +1,16 @@
+#!/usr/bin/env bash
+# git-remote-normalize — normalize git remotes in ~/repo after the GitHub move:
+# origin = GitHub (source of truth), forgejo = read-only pull mirror,
+# upstream = third-party upstream, branch upstreams on origin/<branch>.
+#
+#   git-remote-normalize                normalize ~/repo
+#   git-remote-normalize --dry-run      print planned changes only
+#   git-remote-normalize --root DIR     normalize another repo tree
+#
+# See git-remote-normalize --help for all options. No push is ever made.
+
+set -euo pipefail
+
+SELF="$(realpath "${BASH_SOURCE[0]}")"
+ROOT_DIR="$(cd "$(dirname "$SELF")/.." && pwd)"
+exec python3 "$ROOT_DIR/tools/git_remote_normalize.py" "$@"
