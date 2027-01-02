@@ -45,7 +45,7 @@ jobs:
       - name: Shell syntax
         if: steps.changes.outputs.code == 'true'
         run: |
-          for f in bin/wview bin/opencode-session-migrate bin/opencode-mount-setup bin/opencode-client-install tools/install-mathjax.sh \
+          for f in bin/wview bin/opencode-session-migrate bin/opencode-mount-setup bin/opencode-client-install bin/git-remote-normalize tools/install-mathjax.sh \
               tools/admin-tools/opencode-auto-ops/server/opencode-auto-ops \
               tools/admin-tools/opencode-auto-ops/server/install-server.sh \
               tools/admin-tools/opencode-auto-ops/server/register-workstation.sh \
@@ -80,3 +80,7 @@ jobs:
       - name: Unit tests — opencode-auto-ops (offline)
         if: steps.changes.outputs.code == 'true'
         run: python3 -m unittest discover -s tests -p 'test_opencode_auto_ops.py' -v
+
+      - name: Unit tests — git-remote-normalize (offline)
+        if: steps.changes.outputs.code == 'true'
+        run: python3 -m unittest discover -s tests -p 'test_git_remote_normalize.py' -v
